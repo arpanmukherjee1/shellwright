@@ -28,12 +28,12 @@ export class View {
     r.toneMapping = THREE.NoToneMapping; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false; r.info.autoReset = false; r.debug.checkShaderErrors = /[?&]gldebug/.test(globalThis.location?.search || ''); r.setPixelRatio(1);
     this.tier = this.auto ? this._detect() : TIERS[quality] ? quality : 'medium'; this.T = TIERS[this.tier]; this.touch = coarse();
     this.scene = new THREE.Scene(); this.scene.fog = new THREE.FogExp2(0, .001); this.camera = new THREE.PerspectiveCamera(32, 1, 1, 3000); this.scene.add(this.camera);
-    this.tex = new Textures(r, this.tier === 'high' ? 4 : 2); this.stage = 0; this.wait = [[], []]; U.tNoise.value = this.tex.make('noise', 512); this.post = new Post(r); this.sky = new Sky(r, this.tex); this.scene.add(this.sky.group);
+    this.tex = new Textures(r, this.tier === 'high' ? 4 : 2); this.stage = 0; this.wait = [[], [], []]; U.tNoise.value = this.tex.make('noise', 512); this.post = new Post(r); this.sky = new Sky(r, this.tex); this.scene.add(this.sky.group);
     this.tanks = new Map(); this.objScale = 1; this.fxs = 1; this.pxWorld = .1; this.fxe = new Effects(this);
     this.cam = { x: 120, y: 30, d: 90, p: .1, yaw: 0, fov: 32, vx: 0, vy: 0, vd: 0 }; this.goal = { ...this.cam }; this.mode = 'menu'; this.opts = {}; this.user = { z: 1, x: 0 }; this.trauma = 0; this.impact = null; this.modeT = 0; this.snap = true; this.shot = { x: 0, y: 0, dir: 0, has: false };
     this.scale = this._start(); this._stats = { fps: 60, ms: 0, calls: 0, tris: 0, tier: this.tier, scale: 1 }; this.ad = { n: 0, sum: 0, last: 0, good: 0, bad: 0, target: 16.7, back: this.touch ? 4 : 6, probe: 0, floor: 0, base: 0 }; this.lite = false;
     this._v = new THREE.Vector3(); this._q = new THREE.Vector3(); this._out = { x: 0, y: 0 };
-    this._lost = e => { e.preventDefault(); this.lost = true; }; this._back = () => { this.lost = false; this.wait = [[], []]; this.tex.rebake(); this.warmed = false; if (this.world) { this.terrain.resend(); this.stage = 1; this._essential(); } r.shadowMap.needsUpdate = true; this.ad.last = 0; };
+    this._lost = e => { e.preventDefault(); this.lost = true; }; this._back = () => { this.lost = false; this.wait = [[], [], []]; this.tex.rebake(); this.warmed = false; if (this.world) { this.terrain.resend(); this.stage = 1; this._essential(); } r.shadowMap.needsUpdate = true; this.ad.last = 0; };
     canvas.addEventListener('webglcontextlost', this._lost); canvas.addEventListener('webglcontextrestored', this._back); this.resize(); this._kick([this.sky.mesh], 0); this.wait[0].push(...this.post.compile());
     for (const [n, z] of [['rock', 512], ['metal', 512], ['water', 256], ['smoke', 1024]]) this.tex.make(n, z);
   }
@@ -70,8 +70,8 @@ export class View {
   _boot(world) {
     if (this.stage === 0) { if (!this._linked(0) || !this.tex.ready('noise')) return; this.tex.draw('noise'); this.stage = 1; }
     if (this.stage === 1) { if (!this._linked() || !this.tex.ready()) return; this.tex.draw(); this.stage = 2; this._show(true); this.ad.skip = 30; this.ad.n = this.ad.sum = this.ad.sq = 0; this.r.shadowMap.needsUpdate = true;
-      if (!this.warmed) { this._keep(); this._kick([...this.keep, this.fx.group]); } }
-    if (this.stage === 2 && !this.warmed && this._linked()) { this._warm(world); this.warmed = true; }
+      if (!this.warmed) { this._keep(); this._kick([...this.keep, this.fx.group], 2); this.fx.group.visible = false; } }   // effects stay hidden until linked: drawing one early would block the frame
+    if (this.stage === 2 && !this.warmed && this._linked(2)) { this.fx.group.visible = true; this._warm(world); this.warmed = true; }
     if (this.stage === 2 && this.warmed) { // other regions' ground, one at a time, so a new fight never waits
       if (!this.tex.ready()) return; this.tex.draw(); const k = [0, 1, 2, 3, 4].find(k => !this.tex.t['ground' + k]); if (k == null) this.stage = 3; else this.tex.make('ground', 512, k, 'ground' + k); }
   }
@@ -145,10 +145,11 @@ export class View {
   _size(px) { return clamp((this.small ? 100 : 80) * px / 5, 1, this.small ? 2.75 : 2.2); }
   // Smallest pitch from which the machine is seen over the land; past 45 degrees come closer instead.
   _sight(a, g) {
-    const T = this.terrain, N = 18, W = this.world.W, blocked = (x, y, d, yaw, p) => { const cp = Math.cos(p), cx = x + Math.sin(yaw) * d * cp, cz = Math.cos(yaw) * d * cp, cy = Math.max(y + Math.sin(p) * d, T.groundAt(cx, Math.min(cz, 200)) + 3);
-      for (let k = -1; k < 2; k++) { const ax = a.x + k * 2.6, ay = a.y + 1; for (let i = 1; i <= N; i++) { const f = i / N * .96, z = 2.4 + (cz - 2.4) * f; if (T.groundAt(clamp(ax + (cx - ax) * f, -90, W + 90), z) + .35 * Math.min(1, z / 8) > ay + (cy - ay) * f) return true; } } return false; };
+    let wide = 1; const T = this.terrain, N = 24, W = this.world.W, blocked = (x, y, d, yaw, p) => { const cp = Math.cos(p), cx = x + Math.sin(yaw) * d * cp, cz = Math.cos(yaw) * d * cp, cy = Math.max(y + Math.sin(p) * d, T.groundAt(cx, Math.min(cz, 200)) + 3);
+      for (let k = -wide; k <= wide; k++) { const ax = a.x + k * 2.6, ay = a.y + 1.3; for (let i = 1; i <= N; i++) { const f = i / N * .96, z = 2.4 + (cz - 2.4) * f; if (T.groundAt(clamp(ax + (cx - ax) * f, -90, W + 90), z) + .35 * Math.min(1, z / 8) > ay + (cy - ay) * f) return true; } } return false; };
     const solve = (o, p) => { while (p < .8 && blocked(o.x, o.y, o.d, o.yaw, p)) p += .025; return p; };
-    const d0 = g.d, p0 = g.p; let p = solve(g, g.p); for (let i = 0; i < 4 && p >= .8; i++) { g.d *= .8; p = solve(g, g.p); } if (p >= .8) { g.d = d0; p = Math.max(p0, .5); } g.p = p;   // buried: no angle helps, just look down on the spot
+    const d0 = g.d, p0 = g.p; let p = solve(g, g.p); if (p >= .42) { wide = 0; p = solve(g, g.p); }   // a track end is dug in: the middle will do
+    for (let i = 0; i < 4 && p >= .8; i++) { g.d *= .8; p = solve(g, g.p); } if (p >= .8) { g.d = d0; p = Math.max(p0, .5); } g.p = p;   // buried: no angle helps, just look down on the spot
     const c = this.cam; if (!this.snap && Math.abs(c.x - a.x) < c.d * .6) { const q = solve(c, Math.min(c.p, g.p)); if (q < .8) g.p = Math.max(g.p, q); }   // and from where the camera is now, on its way in
   }
   _gun(a, world, g, tv, asp, por) {
@@ -191,7 +192,7 @@ export class View {
   frame(world, dt) {
     if (this.lost || !this.world) return; if (world !== this.world) this.load(world); const t0 = performance.now(); if (this.stage < 3) this._boot(world); if (this.stage === 0) return; if (this.stage > 1) this._adapt(t0); if (this.cssW !== this.canvas.clientWidth || this.cssH !== this.canvas.clientHeight) this.resize();
     dt = clamp(dt || 0, 0, .1); const sdt = dt * (this.timeScale ?? 1); U.uTime.value += sdt; U.uWind.value += ((world.wind || 0) - U.uWind.value) * Math.min(1, dt * 2); const T = this.terrain;
-    this._goal(world, dt); this._place(world, dt); this._apply(dt); dt = sdt; T.open(this.tanks.values(), dt, this.scenery); const moved = T.update(world, dt); this.water.update(world, dt, T.low); let sig = this.cam.x + this.cam.y * 3 + this.cam.d * 7 + U.uWind.value;
+    this._goal(world, dt); this._place(world, dt); this._apply(dt); dt = sdt; T.focus = this.mode === 'gun' ? this.opts.id : null; T.open(this.tanks.values(), dt, this.scenery); const moved = T.update(world, dt); this.water.update(world, dt, T.low); let sig = this.cam.x + this.cam.y * 3 + this.cam.d * 7 + U.uWind.value;
     const tk = T.u.uTank.value; let i = 0; for (const t of world.tanks) { let v = this.tanks.get(t.id); if (!v) v = this._tank(t, world); if (t.dead && !v.dead) v.die(true); v.update(t, dt, world.wind || 0, this.objScale); sig += v.x * 3.1 + v.y * 5.3 + v.el * 9 + v.yaw + v.tilt * 7 + v.kick + v.scale + (v.fly ? t0 : 0); if (i < 6) tk[i++].set(v.x, v.y, 2.75 * v.scale, .62); } for (; i < 6; i++) tk[i].w = 0;
     this.fxe.update(world, dt); this.fx.update(world, dt, this); this.debris.update(dt, T); this.pt.flush();
     const c = this.cam, tv = Math.tan(c.fov * D2R / 2), hh = c.d * tv, hw = hh * this.camera.aspect; this.weather.update(c.x, c.y, c.d * .28, Math.max(hh, hw * .62) * .85); this.sky.u.uCamX.value = c.x; U.uFog.value.w = c.d * 1.02;

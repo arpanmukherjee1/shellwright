@@ -194,7 +194,7 @@ export class Terrain {
   open(tanks, dt, scenery) {
     this.ot = (this.ot || 0) + 1; if (this.ot % 3) return; const V = this.opened ||= new Map(), { F, X, Z, seed } = this, W = this.world.W;
     for (const t of tanks) {
-      if (t.dead) continue; let o = V.get(t.id); if (!o) V.set(t.id, o = { x: 1e9, y: 0, v: -1, s: 0 }); if (Math.abs(o.x - t.x) + Math.abs(o.y - t.y) > .4 || o.v !== this.cuts || Math.abs(o.s - t.scale) > .1) { o.x = t.x; o.y = t.y; o.v = this.cuts; o.s = t.scale; o.go = 14; } if (!(o.go > 0)) continue; o.go--;
+      if (t.dead && t.id !== this.focus) continue; let o = V.get(t.id); if (!o) V.set(t.id, o = { x: 1e9, y: 0, v: -1, s: 0 }); if (Math.abs(o.x - t.x) + Math.abs(o.y - t.y) > .4 || o.v !== this.cuts || Math.abs(o.s - t.scale) > .1) { o.x = t.x; o.y = t.y; o.v = this.cuts; o.s = t.scale; o.go = 14; } if (!(o.go > 0)) continue; o.go--;
       const hw = 3.6 * t.scale, j0 = JB + 1, j1 = clamp(Math.ceil(zRow(46)), 0, TH - 1), k = o.go === 0 || this.first ? 1 : .3; let i0 = TW, i1 = 0, top = 0;
       for (let j = j0; j <= j1; j++) { const z = Z[j], cx = t.x + (W / 2 - t.x) * z / 260, lim = t.y - .25 + z * .04, a = clamp(Math.floor(xCol(cx - hw - 14)), 1, TW - 2), b = clamp(Math.ceil(xCol(cx + hw + 14)), 1, TW - 2);
         for (let i = a; i <= b; i++) { const q = j * TW + i, x = X[i], over = Math.max(0, Math.abs(x - cx) - hw + vnoise(x * .3, z * .3, seed + 51) * 1.4), y = lim + over * (.55 + over * .09) + vnoise(x * .5, z * .5, seed + 52) * .2; const d = F[q] - y; if (d > .02) { F[q] -= d * k; if (d > top) top = d; if (i < i0) i0 = i; if (i > i1) i1 = i; } } }
