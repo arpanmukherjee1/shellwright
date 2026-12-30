@@ -1,4 +1,4 @@
-// Generates docs/03-STORYBOARD.svg: 12 shot compositions for the campaign scenes and the core turn.
+// Generates 03-STORYBOARD.svg (campaign scenes) and 05-TURN-STORYBOARD.svg (one turn, beat by beat).
 import { writeFileSync } from 'node:fs';
 const W=400,H=225,G=26,T=62;
 const pal={salt:['#f3b36b','#8d4a35','#3a2320'],rust:['#e9a27b','#a2432a','#451a14'],rime:['#c9dce8','#7d9bb0','#2c4152'],drown:['#75857f','#3a4a48','#141d1e'],caul:['#5a2320','#2b1416','#0c0708']};
@@ -21,8 +21,25 @@ const S=[
 ['The Abacus','Low angle. A tower of beads and dials against lava light. Wren tiny.','caul',(c)=>`<path d="M150 225l20-190h70l20 190z" fill="${c[2]}"/>`+[60,85,110,135,160].map((y,i)=>`<path d="M168 ${y}h74" stroke="#d3743c" stroke-width="2"/><circle cx="${180+i*11}" cy="${y}" r="5" fill="#ffb067"/>`).join('')+hill(200,5,'#1a0d0d')+person(70,212,.6)],
 ['The sea returns','Dawn. Thin water slides over salt, both machines parked, guns lowered.','salt',(c)=>hill(140,6,c[1])+`<rect y="165" width="400" height="60" fill="#d9a07c"/><path d="M0 180h400M40 195h260M90 210h280" stroke="#fff" opacity=".5"/>`+tank(140,168,.9,5)+tank(240,168,.9,175)],
 ];
+
+const card=(x,y,w,t,on)=>`<rect x="${x}" y="${y}" width="${w}" height="24" rx="3" fill="${on?'#ff5a36':'#14201e'}"/><text x="${x+w/2}" y="${y+16}" font-size="11" text-anchor="middle" fill="#efe6d6">${t}</text>`;
+const finger=(x,y,dx,dy)=>`<path d="M${x} ${y}l${dx} ${dy}" stroke="#fff" stroke-width="3"/><circle cx="${x+dx}" cy="${y+dy}" r="13" fill="#fff" opacity=".8"/>`;
+// One turn, beat by beat.
+const T2=[
+['Meet the enemy, 1.6 s','Fight opens close on the enemy gun with name and title, then sweeps across the field to you. Tap skips.','rust',(c)=>hill(185,6,c[2])+tank(240,180,2.4,215)+card(20,30,130,'Brasso, Arsonist')],
+['Your turn, 0.7 s','Short push toward your gun, then ease out until both tanks are framed.','rust',(c)=>hill(180,9,c[2])+tank(110,176,1.9)+tank(350,178,.8,215)],
+['Pick a shell','Shell cards always carry the name. The choice made while waiting is already loaded.','rust',(c)=>hill(160,8,c[2])+tank(70,156,.9)+tank(330,160,.8,215)+card(20,192,84,'Ramrod')+card(110,192,84,'Oilskin',1)+card(200,192,84,'Firepot')+card(290,192,84,'Trident')],
+['Aim with one thumb','Phone: drag anywhere. Up lifts the arc, sideways throws it further. The finger never hides the tank.','rust',(c)=>hill(165,8,c[2])+tank(70,160,.9)+tank(330,164,.8,215)+arc(88,142,190,10,300,130)+finger(210,200,40,-22)],
+['Your shell, followed','Camera rides with your shell exactly as it does with theirs. Clean smoke line, steady tracer, top of screen clear.','rust',(c)=>hill(200,6,c[2])+'<path d="M10 200Q110 90 220 78" stroke="#ddd" stroke-width="5" fill="none" opacity=".6"/><ellipse cx="228" cy="77" rx="13" ry="5" fill="#111"/>'],
+['Impact, 1 s hold','Number, reaction name, then what the ground became.','rust',(c)=>hill(180,6,c[2])+boom(190,165,36)+tank(290,174,1.2,215)+'<text x="200" y="70" font-size="34" font-weight="700" text-anchor="middle" fill="#ffe2a0">57</text>'],
+['Their turn, your choice','Camera leans to their gun as it hunts for the range. Below, choose your next shell by name.','rust',(c)=>hill(165,8,c[2])+tank(300,158,1.6,205)+'<text x="24" y="182" font-size="12" fill="#efe6d6">Next shell</text>'+card(20,192,84,'Ramrod')+card(110,192,84,'Oilskin')+card(200,192,84,'Firepot',1)+card(290,192,84,'Trident')],
+['Last hit','Winning shell: time slows to a third, camera holds low on the wreck, then the result.','rust',(c)=>hill(185,5,c[2])+boom(220,150,54)+tank(225,185,1.6,215)],
+];
+function sheet(S,file){
 let o='';S.forEach(([t,d,p,f],i)=>{const x=G+(i%3)*(W+G),y=G+Math.floor(i/3)*(H+T+G),c=pal[p];
-const words=d.split(' ');const L=[''];for(const w of words){if((L.at(-1)+w).length>58)L.push('');L[L.length-1]+=w+' '}
+const words=d.split(' ');const L=[''];for(const w of words){if((L.at(-1)+w).length>54)L.push('');L[L.length-1]+=w+' '}
 o+=`<g transform="translate(${x} ${y})"><clipPath id="c${i}"><rect width="${W}" height="${H}"/></clipPath><linearGradient id="g${i}" x2="0" y2="1"><stop stop-color="${c[1]}"/><stop offset=".75" stop-color="${c[0]}"/></linearGradient><g clip-path="url(#c${i})"><rect width="${W}" height="${H}" fill="url(#g${i})"/>${f(c)}</g><text y="${H+19}" font-weight="700" font-size="15">${i+1}. ${t}</text>${L.map((l,k)=>`<text y="${H+37+k*16}" font-size="13">${l}</text>`).join('')}</g>`});
-const w=G+3*(W+G),h=G+4*(H+T+G);
-writeFileSync(new URL('./03-STORYBOARD.svg',import.meta.url),`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" font-family="Segoe UI,Arial" fill="#1c1512"><rect width="${w}" height="${h}" fill="#f4efe8"/>${o}</svg>`);
+const w=G+3*(W+G),h=G+Math.ceil(S.length/3)*(H+T+G);
+writeFileSync(new URL(file,import.meta.url),`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" font-family="Segoe UI,Arial" fill="#1c1512"><rect width="${w}" height="${h}" fill="#f4efe8"/>${o}</svg>`);
+}
+sheet(S,'./03-STORYBOARD.svg');sheet(T2,'./05-TURN-STORYBOARD.svg');
