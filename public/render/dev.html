@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Renderer bench</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none}#s{position:fixed;left:8px;top:8px;font:12px monospace;color:#fff;text-shadow:0 1px 2px #000}#b{position:fixed;right:8px;top:8px;display:flex;flex-wrap:wrap;gap:4px;max-width:46%;justify-content:flex-end}#b button{font:11px sans-serif;opacity:.75}</style>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.min.js"}}</script><canvas id="c"></canvas><div id="s"></div><div id="b"></div>
+<script type="module">
+import { View } from './view.js'; import { mockWorld } from './mock.js';
+const q = new URLSearchParams(location.search), P = (k, d) => q.get(k) ?? d; let world, manual = q.has('manual');
+const view = new View(document.getElementById('c'), { quality: P('q', 'auto') });
+function reset(biome = P('biome', 'salt'), styles = P('styles', 'wren,corvane').split(','), xs = P('xs', '50,190').split(',').map(Number), seed = +P('seed', 3)) { world = mockWorld(biome, seed, styles, xs); view.load(world); view.camKey = ''; view.setCamera('battle', { focus: xs.slice(0, styles.length) }); dev.world = world; }
+function step(dt) { world.advance(dt); while (world.events.length) view.event(world.events.shift(), world); view.frame(world, dt); }
+const dev = window.dev = { view, reset, step, run(n, dt = 1 / 60) { for (let i = 0; i < n; i++) step(dt); }, get world() { return world; }, set world(w) { world = w; } }; reset(); Object.defineProperty(dev, 'ready', { get: () => view.stage >= 3 }); if (manual) (function wait() { view.frame(world, 0); if (view.stage < 3) requestAnimationFrame(wait); })();
+if (q.has('hud')) document.getElementById('b').remove(); else { const B = (n, f) => { const b = document.createElement('button'); b.textContent = n; b.onclick = f; document.getElementById('b').append(b); };
+  for (const b of ['salt', 'rust', 'rime', 'drown', 'caul']) B(b, () => reset(b)); for (const k of ['iron', 'fire', 'frost', 'volt', 'earth', 'void', 'old']) B(k, () => world.boom(80 + Math.random() * 80, k === 'old' ? 15 : 7, k)); B('shoot', () => { view.setCamera('shot'); world.shoot(0); }); B('battle', () => view.setCamera('battle', { focus: world.tanks.map(t => t.x) })); B('menu', () => view.setCamera('menu')); }
+let last = performance.now(); (function loop(t) { requestAnimationFrame(loop); const dt = Math.min(.05, (performance.now() - last) / 1000); last = performance.now(); if (!manual) step(dt); if (!q.has('hud')) document.getElementById('s').textContent = JSON.stringify(view.stats); })();
+addEventListener('resize', () => view.resize());
+</script>

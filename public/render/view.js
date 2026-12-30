@@ -1,0 +1,185 @@
+// Shellwright renderer. Contract: docs/04-TECH-SPEC.md, section "View".
+import * as THREE from 'three';
+import { U, HELD } from './glsl.js';
+import { BIOME } from './biomes.js';
+import { Textures } from './textures.js';
+import { Terrain } from './terrain.js';
+import { Scenery } from './scenery.js';
+import { Sky } from './sky.js';
+import { Water } from './water.js';
+import { TankView, styleGeo } from './tanks.js';
+import { Particles, Debris, Weather } from './particles.js';
+import { Effects } from './effects.js';
+import { FX } from './fx.js';
+import { Post } from './post.js';
+
+const TIERS = {
+  low: { dpr: 1.25, shadow: 1024, samples: 0, first: 2, levels: 4, parts: 800, density: .5, weather: 240, debris: 60, bloom: .5 },
+  medium: { dpr: 1.5, shadow: 1024, samples: 4, first: 2, levels: 5, parts: 1500, density: .8, weather: 420, debris: 100, bloom: .5 },
+  high: { dpr: 2, shadow: 2048, samples: 4, first: 1, levels: 6, parts: 3200, density: 1.25, weather: 900, debris: 180, bloom: .42 },
+};
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x, D2R = Math.PI / 180, RAD = D2R;
+
+export class View {
+  constructor(canvas, { quality = 'auto' } = {}) {
+    HELD.clear(); this.canvas = canvas; this.auto = quality === 'auto';
+    const r = this.r = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+    r.toneMapping = THREE.NoToneMapping; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false; r.info.autoReset = false; r.debug.checkShaderErrors = /[?&]gldebug/.test(globalThis.location?.search || ''); r.setPixelRatio(1);
+    this.tier = this.auto ? this._detect() : TIERS[quality] ? quality : 'medium'; this.T = TIERS[this.tier]; this.touch = (globalThis.navigator?.maxTouchPoints || 0) > 1 && Math.min(innerWidth, innerHeight) < 900;
+    this.scene = new THREE.Scene(); this.scene.fog = new THREE.FogExp2(0, .001); this.camera = new THREE.PerspectiveCamera(32, 1, 1, 3000); this.scene.add(this.camera);
+    this.tex = new Textures(r, this.tier === 'high' ? 4 : 2); this.stage = 0; this.wait = [[], []]; U.tNoise.value = this.tex.make('noise', 512); this.post = new Post(r); this.sky = new Sky(r, this.tex); this.scene.add(this.sky.group);
+    this.tanks = new Map(); this.objScale = 1; this.fxs = 1; this.pxWorld = .1; this.fxe = new Effects(this);
+    this.cam = { x: 120, y: 30, d: 90, p: .1, yaw: 0, fov: 32, vx: 0, vy: 0, vd: 0 }; this.goal = { ...this.cam }; this.mode = 'menu'; this.opts = {}; this.user = { z: 1, x: 0 }; this.trauma = 0; this.impact = null; this.modeT = 0; this.snap = true; this.shot = { x: 0, y: 0, dir: 0, has: false };
+    this.scale = 1; this._stats = { fps: 60, ms: 0, calls: 0, tris: 0, tier: this.tier, scale: 1 }; this.ad = { n: 0, sum: 0, last: 0, good: 0, bad: 0, target: 16.7, back: 6, probe: 0, floor: 0, base: 0 }; this.lite = false;
+    this._v = new THREE.Vector3(); this._q = new THREE.Vector3(); this._out = { x: 0, y: 0 };
+    this._lost = e => { e.preventDefault(); this.lost = true; }; this._back = () => { this.lost = false; this.wait = [[], []]; this.tex.rebake(); this.warmed = false; if (this.world) { this.terrain.resend(); this.stage = 1; this._essential(); } r.shadowMap.needsUpdate = true; this.ad.last = 0; };
+    canvas.addEventListener('webglcontextlost', this._lost); canvas.addEventListener('webglcontextrestored', this._back); this.resize(); this._kick([this.sky.mesh], 0); this.wait[0].push(...this.post.compile());
+    for (const [n, z] of [['rock', 512], ['metal', 512], ['water', 256], ['smoke', 1024]]) this.tex.make(n, z);
+  }
+  _detect() {
+    const gl = this.r.getContext(), e = gl.getExtension('WEBGL_debug_renderer_info'), g = (e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || '') + '', nav = globalThis.navigator || {}, touch = (nav.maxTouchPoints || 0) > 1, small = Math.min(innerWidth, innerHeight) < 620;
+    if (/swiftshader|llvmpipe|software|basic render/i.test(g)) return 'low';
+    if (/adreno.*?\b[3-5]\d\d\b|adreno.*?\b6[01]\d\b|mali-[t4]|mali-g[35][12]\b|powervr/i.test(g) || (nav.deviceMemory && nav.deviceMemory <= 3)) return 'low';
+    if (touch && small) return 'medium'; if (/intel/i.test(g) && !/arc/i.test(g)) return 'medium'; if (touch && !/apple/i.test(g)) return 'medium';
+    return 'high';
+  }
+  // ---- world
+  load(world) {
+    this._clear(); this.world = world; const b = this.b = BIOME[world.biome] || BIOME.salt, T = this.T;
+    this.terrain = new Terrain(world, b, this.tex, this.tier); this.scenery = new Scenery(world, this.terrain, this.tex, b, this.tier); this.sky.load(b); this.sky.setShadow(T.shadow); this.water = new Water(world, b, this.tex);
+    this.pt = new Particles(this.tex, T.parts); this.pt.density = T.density; this.clod = new THREE.Color(b.soil); this.debris = new Debris(T.debris, b.soil); this.weather = new Weather(b.weather, b.weather === 'dust' ? T.weather * .5 | 0 : T.weather); this.fx = new FX(this.tex, b.dust); this.fxe.load(b);
+    for (const t of world.tanks) this._tank(t, world);
+    this.scene.add(this.terrain.group, this.scenery.group, this.water.mesh, this.pt.mesh, this.debris.mesh, this.weather.mesh, this.fx.group);
+    this.post.grade(b.grade); U.uFog.value.set(b.fog, b.fogH, this.terrain.minH - 4, 80); U.uWind.value = world.wind || 0; this.impact = null; this.shot.has = false; this.snap = true; this.trauma = 0; this._goal(world, 0); this._place(world, 0); this._apply(0); if (this.stage > 1) this.stage = 1; this._essential(); this._show(false); this._boot(world); this.ad.last = 0; this.ad.n = this.ad.sum = 0; this.ad.skip = 20;
+  }
+  _tank(t, world) { const v = new TankView(t, world, this.tex, this.b.dust); this.tanks.set(t.id, v); this.scene.add(v.root); return v; }
+  _clear() {
+    if (!this.world) return; for (const t of this.tanks.values()) { this.scene.remove(t.root); t.dispose(); } this.tanks.clear();
+    for (const o of [this.terrain, this.scenery, this.water, this.pt, this.debris, this.weather, this.fx]) { this.scene.remove(o.group || o.mesh); o.dispose(); } if (this.keep) { for (const m of this.keep) { this.scene.remove(m); m.material.dispose(); } this.keep = null; } this.world = null;
+  }
+  // Start-up is staged so nothing blocks. Programs link on the driver's threads while we poll:
+  // stage 0 waits for the sky and post programs, 1 shows the sky and waits for the world, 2 shows the world while effects link, 3 is done.
+  _kick(objs, lv = 1) {
+    const r = this.r, P = r.info.programs, n = P.length, old = r.getRenderTarget(); r.setRenderTarget(this.post.rt); for (const o of objs) r.compile(o, this.camera, this.scene);
+    // the shadow pass uses its own programs; borrow the meshes to start those too
+    r.setRenderTarget(old); const out = P.slice(n); for (const p of out) p.usedTimes++; this.wait[lv].push(...out);   // pinned: later loads reuse them
+  }
+  _depth(meshes, lv = 1) { const s = this.ds ||= new THREE.Scene(), g = this.sun0 ||= new THREE.DirectionalLight(); g.castShadow = true; s.add(g); const old = meshes.map(m => m.material); meshes.forEach(m => { m.material = m.customDepthMaterial; }); const r = this.r, P = r.info.programs, n = P.length; r.setRenderTarget(this.post.rt); for (const m of meshes) r.compile(m, this.camera, s); r.setRenderTarget(null); meshes.forEach((m, i) => { m.material = old[i]; }); const out = P.slice(n); for (const p of out) p.usedTimes++; this.wait[lv].push(...out); }
+  _linked(lv = 1) { return !(this.wait[lv] = this.wait[lv].filter(p => !p.isReady())).length; }
+  _boot(world) {
+    if (this.stage === 0) { if (!this._linked(0) || !this.tex.ready('noise')) return; this.tex.draw('noise'); this.stage = 1; }
+    if (this.stage === 1) { if (!this._linked() || !this.tex.ready()) return; this.tex.draw(); this.stage = 2; this._show(true); this.ad.skip = 30; this.ad.n = this.ad.sum = this.ad.sq = 0; this.r.shadowMap.needsUpdate = true;
+      if (!this.warmed) { this._keep(); this._kick([...this.keep, this.fx.group]); } }
+    if (this.stage === 2 && !this.warmed && this._linked()) { this._warm(world); this.warmed = true; }
+    if (this.stage === 2 && this.warmed) { // other regions' ground, one at a time, so a new fight never waits
+      if (!this.tex.ready()) return; this.tex.draw(); const k = [0, 1, 2, 3, 4].find(k => !this.tex.t['ground' + k]); if (k == null) this.stage = 3; else this.tex.make('ground', 512, k, 'ground' + k); }
+  }
+  get ready() { return this.stage >= 2; }
+  _world() { return [this.terrain.group, this.scenery.group, this.water.mesh, this.pt.mesh, this.debris.mesh, this.weather.mesh, this.fx.group, ...[...this.tanks.values()].map(t => t.root)]; }
+  _show(v) { for (const o of this._world()) o.visible = v; }
+  _essential() { const t = this.tanks.values().next().value; this._kick([this.terrain.mesh, ...(t ? [t.hull] : []), this.scenery.rocks, this.terrain.back, this.water.mesh, this.pt.mesh, this.debris.mesh, this.weather.mesh]); this._depth([this.terrain.mesh, this.scenery.feat]); }
+  _keep() { this.keep = ['well', 'updraft', 'fog', 'mirror', 'shield'].map(t => { const m = new THREE.Mesh(this.fx.plane, this.fx.fmat(t)); m.frustumCulled = false; m.visible = false; m.position.set(120, -500, 0); return m; }); }
+  // One hidden draw of every effect, so the driver's own pipeline set-up does not land on the first blast.
+  _warm() {
+    const S = this.fx.sh, vis = []; for (const m of this.keep) { this.scene.add(m); m.visible = true; } this.fx.group.traverse(o => { if (o.isMesh && !o.visible) { vis.push(o); o.visible = true; } }); if (!this.debris.mesh.visible) { vis.push(this.debris.mesh); this.debris.mesh.visible = true; }
+    const cnt = {}; for (const k in S) { cnt[k] = S[k].count; if (!S[k].count) { S[k].count = 1; S[k].setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, -500, 0)); } } this.fx.bg.setDrawRange(0, 3);
+    this.post.render(this.scene, this.camera, .5); for (const o of vis) o.visible = false; for (const k in S) S[k].count = cnt[k]; for (const m of this.keep) { this.scene.remove(m); m.material.dispose(); } this.keep = null; this.fx.dirtyDots = true;
+  }
+  // ---- events
+  shakeScale = 1;   // 0 turns camera shake off entirely
+  shake(m) { this.trauma = Math.min(1, this.trauma + m * this.shakeScale); }
+  event(e, world) {
+    if (!this.terrain) return; const f = this.fxe, x = this.fx, tv = id => this.tanks.get(typeof id === 'object' && id ? id.id : id), T = this.terrain;
+    switch (e.t) {
+      case 'fire': { const t = tv(e.tank); if (t) { t.fire(); f.muzzle(t, e.look); this.shake(.13); } break; }
+      case 'explode': f.explode(e, world); this.impact = { x: e.x, y: e.y, t: 0, r: e.r || 4 }; for (const t of this.tanks.values()) { const d = Math.abs(t.x - e.x); if (d < e.r * 2 + 6) t.hit(Math.min(2.2, e.r / Math.max(d, 2))); } break;
+      case 'terrain': T.carve(e, world); this.scenery.seat(e.x0 - 3, e.x1 + 3, true); break;
+      case 'hit': { const t = tv(e.tank); if (t) { t.hit(Math.min(2.5, .4 + (e.dmg || 10) / 30)); f.sparks(e.x ?? t.x, e.y ?? t.y + 1.5, 12 + Math.min(24, (e.dmg || 0) / 2)); } break; }
+      case 'death': { const t = tv(e.tank); if (t && !t.dead) t.die(); const px = e.x ?? t?.x, py = (e.y ?? t?.y) + 1.4; f.explode({ x: px, y: py, r: 7, kind: 'old' }, world); this.shake(.5); for (let i = 0; i < 14; i++) this.debris.spawn(px, py, .5, (Math.random() - .5) * 18, 7 + Math.random() * 13, (Math.random() - .3) * 9, .2 + Math.random() * .4, 9, i % 3 && t ? t.u.uTeam.value : new THREE.Color('#2a2624')); this.impact = { x: px, y: py, t: 0, r: 8 }; break; }
+      case 'bounce': f.sparks(e.x, e.y, 9); f.dustRing(e.x, e.y, 1.2, f.dust, .35, 5); break;
+      case 'split': this.pt.emit(2, e.x, e.y, .5, 0, 0, 0, .2, 2.4, 3, 8, 5, 2.4, 1, 0, 0); f.sparks(e.x, e.y, 14); for (let i = 0; i < 5; i++) this.pt.emit(0, e.x, e.y, 0, (Math.random() - .5) * 5, (Math.random() - .5) * 5, 0, 1.6, .5, 1.8, .4, .38, .36, .5, -.2, 2); break;
+      case 'bolt': x.bolt(e.x0, e.y0, e.x1, e.y1, .5, 1); f.flash((e.x0 + e.x1) / 2, (e.y0 + e.y1) / 2, 2, 14, [.45, .7, 1], 11, .3); f.sparks(e.x1, e.y1, 12, [3, 6, 12]); if (Math.abs(e.y1 - e.y0) > 40) f.sf = .8; this.shake(.12); break;
+      case 'beam': x.beam(e.x, e.y); f.flash(e.x, e.y + 3, 2, 16, [1, .7, .35], 22, 1.0); this.shake(.35); T.stain(e.x, e.y, 3.4, 1, 0); f.sparks(e.x, e.y, 30); break;
+      case 'ignite': for (let i = 0; i < Math.min(12, e.w / 2 + 2); i++) { const px = e.x + (Math.random() - .5) * e.w, py = T.h(px); for (let j = 0; j < 3; j++) this.pt.emit(6, px, py, Math.random() * 2 - .5, (Math.random() - .5) * 2, 3 + Math.random() * 4, 0, .5 + Math.random() * .5, .8, 2.4, 1, 1, 1, 1, -3, 1.6, 1.3); } f.flash(e.x, T.h(e.x) + 2, 2, e.w * .6 + 3, [1, .5, .18], 9, .6); T.stain(e.x, T.h(e.x), Math.min(e.w * .4, 7), .75, 0); break;
+      case 'quench': f.steam(e.x, T.h(e.x), e.w || 5, 20 + (e.w || 5)); break;
+      case 'field': case 'prop': { const vol = e.type === 'mirror' || e.type === 'well'; this.pt.emit(2, e.x, e.y + (vol ? 0 : 1.5), 1, 0, 0, 0, .5, 3, 6, vol ? 1.6 : 2.4, vol ? 1.1 : 1.7, vol ? 3 : .8, 1, 0, 0); if (e.t === 'prop') f.dustRing(e.x, e.y, 1.6, f.dust, .4, 8); break; }
+      case 'status': { const t = tv(e.tank); if (t && e.kind === 'wet') f.splash(t.x, t.y + 1, 2.4); else if (t && e.kind === 'chill') for (let i = 0; i < 8; i++) this.pt.emit(0, t.x + (Math.random() - .5) * 4, t.y + 1 + Math.random(), 1, (Math.random() - .5) * 2, .6, .4, 1.6, .7, 2, .78, .9, 1, .4, 0, 1.5); break; }
+      case 'combo': f.warp(e.x, e.y, .012, 26); break;
+      case 'swap': for (const id of [e.a, e.b]) { const t = tv(id), w = world.tanks.find(q => q.id === (typeof id === 'object' ? id.id : id)); for (const p of [t, w]) if (p) { f.flash(p.x, p.y + 2, 2, 8, [.55, .32, 1], 9, .45); this.pt.emit(2, p.x, p.y + 1.6, 1, 0, 0, 0, .45, 5, 2, 3, 1.4, 7, 1, 0, 0); } if (t && w) { t.x = w.x; t.y = w.y; t.tilt = w.tilt; } } break;
+      case 'shake': this.shake(clamp((e.mag ?? .6) * .45, 0, 1)); if ((e.mag ?? 0) > .4) for (const t of this.tanks.values()) f.dustRing(t.x, t.y, 2.4, f.dust, .4, 6); break;
+      case 'shield': { const t = tv(e.tank); if (t) x.hitShield(t.id); break; }
+      case 'heal': { const t = tv(e.tank); if (t) for (let i = 0; i < 16; i++) this.pt.emit(1, t.x + (Math.random() - .5) * 5, t.y + Math.random() * 1.5, 1 + Math.random(), 0, 2.5 + Math.random() * 2.5, 0, .9 + Math.random() * .6, .05 * this.fxs, .03, 1.4, 4.2, 1.6, 1, -.5, .4); break; }
+      case 'splash': f.splash(e.x, e.y); break;
+    }
+  }
+  // ---- camera
+  setCamera(mode, opts = {}) { const k = mode + (opts.focus ? opts.focus.map(v => Math.round(v / 2)).join() : opts.x != null ? [opts.x, opts.y, opts.dist, opts.pan, opts.rise].join() : ''); if (k === this.camKey) return; const cut = opts.cut || (mode === 'cine') !== (this.mode === 'cine') || (mode === 'menu') !== (this.mode === 'menu'); this.camKey = k; this.mode = mode; this.opts = opts; this.modeT = 0; this.user.z = 1; this.user.x = 0; if (mode === 'shot') { this.impact = null; this.shot.has = false; this.hold = { ...this.goal }; } if (cut) this.snap = true; }
+  zoomBy(f) { this.user.z = clamp(this.user.z / Math.max(f, .01), .45, 2.2); }
+  panBy(dx) { this.user.x = clamp(this.user.x + dx * this.pxWorld, -140, 140); }
+  _goal(world, dt) {
+    const g = this.goal, asp = this.cssW / this.cssH, por = clamp((1.05 - asp) / .5, 0, 1), W = world.W, T = this.terrain; this.modeT += dt; g.fov = 32 + por * 13; const tv = Math.tan(g.fov * D2R / 2), low = -.30 + por * .06; g.yaw = 0;
+    const wide = w => w / 2 / (tv * asp);
+    if (this.mode === 'cine') { const o = this.opts; g.x = (o.x ?? W / 2) + (o.pan || 0) * this.modeT; g.y = (o.y ?? 20) + (o.rise || 0) * this.modeT; g.d = (o.dist || 40) * (1 + por * .35); g.p = 4 * RAD; g.yaw = 0; return; }
+    if (this.mode === 'menu') { const a = world.tanks[0], t = this.modeT, x = a ? a.x : W / 2; g.d = Math.max(34, wide(26)); const hw = g.d * tv * asp; g.x = x - hw * (por > .5 ? 0 : .42) + Math.sin(t * .07) * 7; g.y = (a ? a.y : T.h(x)) + g.d * tv * (.26 + .2 * por) + Math.sin(t * .05) * 1.2; g.p = 3.2 * RAD; g.yaw = Math.sin(t * .045) * .10 - .06; return; }
+    if (this.mode === 'shot') {
+      const S = this.shot; let n = 0, sx = 0, sy = 0, mx = -1e9, mn = 1e9, my = -1e9, ny = 1e9, vx = 0; for (const s of world.shots) { n++; sx += s.x; sy += s.y; vx += s.vx; mx = Math.max(mx, s.x); mn = Math.min(mn, s.x); my = Math.max(my, s.y); ny = Math.min(ny, s.y); }
+      if (n) { S.has = true; S.x = sx / n; S.y = sy / n; S.dir = Math.sign(vx) || 1; const gx = clamp(S.x, 0, W), gr = T.h(gx), alt = Math.max(0, my - gr), sp = mx - mn; const v = Math.max(alt * .62 + 24, sp / asp * 1.3 + 14); g.d = clamp(Math.max(v / (2 * tv * .72), wide(sp + 34)), 44, 60 / (tv * asp) + 60); g.x = S.x + S.dir * g.d * tv * asp * .12; const mid = Math.max(gr + 3, S.y - g.d * tv * .55); g.y = Math.max(mid, gr) + g.d * tv * .28; g.p = 5.5 * RAD; g.yaw = -S.dir * .13; }
+      else if (this.impact) { const i = this.impact, t = (i.t += dt), r = Math.max(i.r, 4); g.d = Math.max(46 + r * 2.2, wide(40 + r * 3)) * (1 - Math.min(t, 3) * .035); g.x = i.x; g.y = Math.max(i.y, T.h(clamp(i.x, 0, W))) + g.d * tv * (.24 + .1 * por); g.p = 4.6 * RAD; g.yaw = -S.dir * (.08 - Math.min(t, 4) * .02); }
+      else if (this.hold) { g.x = this.hold.x; g.y = this.hold.y; g.d = this.hold.d; g.p = this.hold.p; }
+      g.d *= this.user.z; g.x += this.user.x; return;
+    }
+    const f = this.opts.focus?.length ? this.opts.focus : world.tanks.filter(t => !t.dead).map(t => t.x); let a = Infinity, b = -Infinity, y0 = Infinity, y1 = -Infinity; for (const x of f) { a = Math.min(a, x); b = Math.max(b, x); const y = T.h(x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } if (a > b) { a = b = W / 2; y0 = y1 = T.h(a); }
+    // each machine (about 3.4 m either side, drawn larger when far) stays 8% clear of the screen edge
+    let w = 0; for (let i = 0, sc = 1; i < 4; i++) { w = wide((b - a + 7.4 * sc) / .83); sc = clamp(32 * w * tv / this.cssH, 1, 2.2); } g.d = Math.max(w, (y1 - y0 + 16) / (2 * tv * .46), 52) * this.user.z; g.p = (5.6 + por * 2.4) * RAD; g.x = (a + b) / 2 + this.user.x; const fy = this.user.z < .8 ? T.h(clamp(g.x, 0, W)) : y0; g.y = (this.user.z < .8 ? Math.min(fy, y1) : fy) - low * g.d * tv;
+  }
+  _place(world, dt) {
+    const c = this.cam, g = this.goal; const s = this.snap ? 1 : 1 - Math.exp(-dt * (this.mode === 'shot' ? 4.2 : 2.6)); if (this.snap) { Object.assign(c, g); this.snap = false; c.vx = c.vy = c.vd = 0; }
+    // critically damped springs: no velocity jumps when the target changes
+    const w = this.mode === 'shot' ? (world.shots.length ? 6.5 : 4) : this.mode === 'cine' || this.mode === 'menu' ? 8 : 5.2, sp = (k, v, t) => { const h = Math.min(dt, .05), x = c[k] - t, tmp = (c[v] + w * x) * h, e = 1 / (1 + w * h + .48 * w * w * h * h + .235 * w * w * w * h * h * h); c[v] = (c[v] - w * tmp) * e; c[k] = t + (x + tmp) * e; };
+    if (dt > 0) { sp('x', 'vx', g.x); sp('y', 'vy', g.y); sp('d', 'vd', g.d); } c.p += (g.p - c.p) * s; c.yaw += (g.yaw - c.yaw) * s * .5; c.fov += (g.fov - c.fov) * s;
+  }
+  _apply(dt) {
+    const c = this.cam, cam = this.camera, asp = this.cssW / this.cssH; cam.fov = c.fov; cam.aspect = asp; cam.near = Math.max(1, c.d * .06); cam.updateProjectionMatrix(); const cp = Math.cos(c.p), px = c.x + Math.sin(c.yaw) * c.d * cp, pz = Math.cos(c.yaw) * c.d * cp; let py = c.y + Math.sin(c.p) * c.d; const gy = this.terrain ? this.terrain.groundAt(px, Math.min(pz, 200)) + 3 : -1e9; py = Math.max(py, gy);
+    cam.position.set(px, py, pz); cam.up.set(0, 1, 0); cam.lookAt(c.x, c.y, 0); cam.updateMatrixWorld(); this._base = this._base || new THREE.Matrix4(); this._base.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this.trauma = Math.max(0, this.trauma - dt * 1.25); const k = this.trauma * this.trauma, t = U.uTime.value * 31; if (k > .0004) { const n = (a, b) => Math.sin(t * a + b) * .6 + Math.sin(t * a * 1.73 + b * 2.1) * .4; cam.position.x += n(1, 1) * k * c.d * .010; cam.position.y += n(1.2, 4) * k * c.d * .010; cam.rotation.z += n(.8, 7) * k * .012; cam.rotation.x += n(1.1, 9) * k * .006; cam.updateMatrixWorld(); }
+    this.pxWorld = 2 * c.d * Math.tan(c.fov * D2R / 2) / this.cssH; const sc = clamp(80 * this.pxWorld / 5, 1, 2.2); this.objScale = sc; this.fxs = clamp(this.pxWorld / .055, 1, 3.4);
+  }
+  toScreen(x, y) { const e = this._base?.elements; if (!e) return { x: 0, y: 0 }; const w = e[3] * x + e[7] * y + e[15]; return { x: ((e[0] * x + e[4] * y + e[12]) / w * .5 + .5) * this.cssW, y: (.5 - (e[1] * x + e[5] * y + e[13]) / w * .5) * this.cssH }; }
+  setAim(points, color) { this.fx?.setLine('aim', points, color); }
+  setGhost(points) { this.fx?.setLine('ghost', points); }
+  // ---- frame
+  frame(world, dt) {
+    if (this.lost || !this.world) return; if (world !== this.world) this.load(world); const t0 = performance.now(); if (this.stage < 3) this._boot(world); if (this.stage === 0) return; if (this.stage > 1) this._adapt(t0); if (this.cssW !== this.canvas.clientWidth || this.cssH !== this.canvas.clientHeight) this.resize();
+    dt = clamp(dt || 0, 0, .1); U.uTime.value += dt; U.uWind.value += ((world.wind || 0) - U.uWind.value) * Math.min(1, dt * 2); const T = this.terrain;
+    this._goal(world, dt); this._place(world, dt); this._apply(dt); T.open(this.tanks.values(), dt, this.scenery); const moved = T.update(world, dt); this.water.update(world, dt, T.low); let sig = this.cam.x + this.cam.y * 3 + this.cam.d * 7 + U.uWind.value;
+    const tk = T.u.uTank.value; let i = 0; for (const t of world.tanks) { let v = this.tanks.get(t.id); if (!v) v = this._tank(t, world); if (t.dead && !v.dead) v.die(true); v.update(t, dt, world.wind || 0, this.objScale); sig += v.x * 3.1 + v.y * 5.3 + v.el * 9 + v.yaw + v.tilt * 7 + v.kick + v.scale + (v.fly ? t0 : 0); if (i < 6) tk[i++].set(v.x, v.y, 2.75 * v.scale, .62); } for (; i < 6; i++) tk[i].w = 0;
+    this.fxe.update(world, dt); this.fx.update(world, dt, this); this.debris.update(dt, T); this.pt.flush();
+    const c = this.cam, tv = Math.tan(c.fov * D2R / 2), hh = c.d * tv, hw = hh * this.camera.aspect; this.weather.update(c.x, c.y, c.d * .28, Math.max(hh, hw * .62) * .85); this.sky.u.uCamX.value = c.x; U.uFog.value.w = c.d * 1.02;
+    const R = clamp(Math.max(hw, hh * .8) * 1.12, 26, 125); this.sky.aim(c.x, c.y - hh * .35, R); if (moved || world.shots.length || Math.abs(sig - (this.sig || 0)) > 1e-3 || (this.tk = (this.tk | 0) + 1) % 4 === 0) this.r.shadowMap.needsUpdate = true; this.sig = sig;
+    const sh = this.post.fu.uShock.value; for (let k = 0; k < 2; k++) { const s = this.fxe.shock[k]; if (s.a > 0) { s.t += dt; const p = this.toScreen(s.x, s.y); sh[k].set(p.x / this.cssW, 1 - p.y / this.cssH, s.t * s.v / (2 * hh), s.a * Math.max(0, 1 - s.t / .7)); if (s.t > .7) s.a = 0; } else sh[k].w = 0; }
+    this.post.fu.uT.value = (U.uTime.value * 7.13) % 1; this.r.info.reset(); if (this.stage < 2) this._show(false); this.post.render(this.scene, this.camera, this.T.bloom); const ms = performance.now() - t0; this._stats.ms += (ms - this._stats.ms) * .08; const n = this.r.info.render; this._stats.calls = n.calls; this._stats.tris = n.triangles;
+  }
+  // Adaptive resolution with hysteresis; a steady 33 ms that ignores resolution is an OS cap, not load.
+  _adapt(now) {
+    const a = this.ad, last = a.last; a.last = now; if (!last) return; const d = now - last; if (d > 250) return; this._stats.fps += (1000 / Math.max(d, 1) - this._stats.fps) * .05; if (a.skip > 0) { a.skip--; return; } a.sum += d; a.sq = (a.sq || 0) + d * d; if (++a.n < 45) return;
+    const m = a.sum / a.n, sd = Math.sqrt(Math.max(0, a.sq / a.n - m * m)); a.n = a.sum = a.sq = 0; if (!this.adaptive) return;
+    a.lo = Math.min(a.lo || 18.4, m); if (a.target < 20) a.target = Math.max(16.7, a.lo);   // screens that tick at 56 Hz must not read as overload
+    if (m > a.target * 1.13) { a.good = 0; if (++a.bad < 2) return; a.bad = 0; if (a.probe) { a.back = Math.min(60, a.back * 2); a.probe = 0; }
+      if (m > 31 && m < 35.5 && sd < 3.5) { if (!a.capT) { a.capT = m; a.capS = this.scale; a.capN = 0; } else if (Math.abs(m - a.capT) < 1.2 && ++a.capN >= 2) { a.target = 33.4; this._scale(a.capS); a.capT = 0; return; } } else a.capT = 0;
+      if (this.scale > .76) this._scale(Math.max(.75, this.scale * .87)); else if (!this.lite) { this.lite = true; this.pt.density = this.T.density * .55; this.resize(); }
+    } else { a.bad = 0; if (a.target > 20 && m < 25) a.target = Math.max(16.7, a.lo); if (a.probe) { if (++a.good > 2) { a.probe = 0; a.good = 0; } } else if (this.scale < 1 && m < a.target * 1.06 && ++a.good >= a.back) { a.good = 0; a.probe = 1; this._scale(Math.min(1, this.scale * 1.12)); } }
+  }
+  get adaptive() { return this._ad !== false; } set adaptive(v) { this._ad = v; if (!v) this._scale(1); }
+  _scale(s) { this.scale = s; this.resize(); this.ad.skip = 8; }
+  resize() {
+    const c = this.canvas, w = this.cssW = c.clientWidth || innerWidth, h = this.cssH = c.clientHeight || innerHeight; const dpr = Math.min(globalThis.devicePixelRatio || 1, this.T.dpr); this.dpr = dpr; const W = Math.round(w * dpr), H = Math.round(h * dpr); if (c.width !== W || c.height !== H) this.r.setSize(W, H, false);
+    this.post.size(Math.max(2, Math.round(W * this.scale)), Math.max(2, Math.round(H * this.scale)), W, H, this.lite ? 0 : this.tier === 'medium' && !this.touch ? 2 : this.T.samples, this.T.first, this.T.levels); if (this.fx) this.fx.dirtyDots = true;
+  }
+  setQuality(q) {
+    this.auto = q === 'auto'; const n = this.auto ? this._detect() : TIERS[q] ? q : 'medium'; if (n === this.tier) return; this.tier = n; this.T = TIERS[n]; this.lite = false; this.scale = 1; const w = this.world, old = this.terrain; this.resize();
+    if (w) { const keep = { F: old.F, S: old.S, R: old.R, O: old.O }, cam = { ...this.cam }, aim = this.fx.aim, ghost = this.fx.ghost; this.load(w); for (const k in keep) this.terrain[k].set(keep[k]); this.terrain._region(0, 639, 0, 127); this.scenery.seat(-1e9, 1e9); Object.assign(this.cam, cam); this.snap = false; this.fx.aim = aim; this.fx.ghost = ghost; }
+  }
+  get stats() { const s = this._stats; return { fps: Math.round(s.fps), ms: +s.ms.toFixed(2), calls: s.calls, tris: s.tris, tier: this.tier, scale: +this.scale.toFixed(2) }; }
+  dispose() { this._clear(); this.canvas.removeEventListener('webglcontextlost', this._lost); this.canvas.removeEventListener('webglcontextrestored', this._back); this.post.dispose(); this.sky.dispose(); this.tex.dispose(); this.r.dispose(); }
+}
+export { styleGeo };

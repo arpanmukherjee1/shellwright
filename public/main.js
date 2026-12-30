@@ -181,6 +181,6 @@ function hud() {
 
 try {
   view = new View(canvas, { quality: save.set.quality }); view.shakeScale = save.set.shake ? 1 : 0; audio = new AudioEngine(); audio.setVolume({ sfx: save.set.sfx, music: save.set.music }); ui = new UI($('ui'), act);
-  addEventListener('resize', () => view.resize()); toMenu(); requestAnimationFrame(frame); requestAnimationFrame(() => setTimeout(() => { $('boot').style.opacity = 0; setTimeout(() => $('boot').remove(), 700); }, 120));
+  addEventListener('resize', () => view.resize()); toMenu(); requestAnimationFrame(frame); const t0 = performance.now(), lift = () => { if (!view.ready && performance.now() - t0 < 20000) return setTimeout(lift, 50); $('boot').style.opacity = 0; setTimeout(() => $('boot').remove(), 700); }; lift();
   window.__game = { get match() { return match; }, get game() { return game; }, get screen() { return screen; }, view, act, WEAPONS, save }; // for tests
 } catch (e) { console.error(e); $('bootmsg').textContent = 'This device could not start WebGL 2. Try an up to date Chrome, Safari or Firefox.'; }
