@@ -210,7 +210,7 @@ function frame(now) {
   const w = match ? match.world : menuWorld; if (!w) return;
   if (w.events.length) { const E = w.events; w.events = []; for (const e of E) emit(e); }
   if (guideDirty && match) guide(); audio.motor(!!(moveDir && human()));
-  view.frame(w, paused ? 0 : dt);
+  view.timeScale = slow > 0 ? .33 : 1; view.frame(w, paused ? 0 : dt);
   if (match && screen === 'battle' && !game.scene) ui.hud(hud());
 }
 const H = {};
