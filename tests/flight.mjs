@@ -1,0 +1,12 @@
+// node tests/flight.mjs [weapon] [WxH] : consecutive frames of one shell in flight, cropped round the shell, plus barrel tracking during a real touch drag.
+import { chromium } from 'playwright-core'; import { spawn } from 'node:child_process'; import { mkdirSync } from 'node:fs'; mkdirSync('.shots/fl', { recursive: true });
+const [wid = 'ramrod', size = '844x390'] = process.argv.slice(2), [W, H] = size.split('x').map(Number), port = 5300 + (Math.random() * 500 | 0), srv = spawn(process.execPath, ['serve.mjs', String(port)], { stdio: 'ignore' }); await new Promise(r => setTimeout(r, 400));
+const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
+try {
+  const p = await b.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 2, hasTouch: true, isMobile: true }); p.on('pageerror', e => console.log('E', e.message));
+  await p.goto(`http://localhost:${port}/`); await p.waitForFunction(() => window.__game?.view.ready, null, { timeout: 40000 }); await p.evaluate(w => __game.act('start', { mode: 'range', opts: { weapon: w } }), wid); await p.waitForTimeout(2500);
+  const s = await p.evaluate(() => { const t = __game.match.tank(0); return __game.view.toScreen(t.x, t.y + 2.2); }), c = await p.context().newCDPSession(p), touch = (type, x, y) => c.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  await touch('touchStart', s.x + 60, s.y - 20); for (let i = 0; i <= 8; i++) { const a = .3 + i * .12; await touch('touchMove', s.x + Math.cos(a) * 170, s.y - Math.sin(a) * 170); await p.waitForTimeout(60); if (i % 4 === 0) { await p.screenshot({ path: `.shots/fl/aim${i / 4}.png` }); console.log('drag', a.toFixed(2), await p.evaluate(() => { const t = __game.match.tank(0); return [t.aim.toFixed(2), t.power.toFixed(0)]; })); } } await touch('touchEnd');
+  await p.evaluate(() => { const t = __game.match.tank(0); t.aim = .85; t.power = 62; __game.act('fire'); }); await p.waitForTimeout(500);
+  for (let i = 0; i < 12; i++) { const q = await p.evaluate(() => { const s = __game.match.world.shots[0]; return s && __game.view.toScreen(s.x, s.y); }); if (!q) break; await p.screenshot({ path: `.shots/fl/f${i}.png`, clip: { x: Math.max(0, Math.min(W - 200, q.x - 100)), y: Math.max(0, Math.min(H - 140, q.y - 70)), width: 200, height: 140 } }); await p.waitForTimeout(60); }
+} finally { await b.close(); srv.kill(); }
