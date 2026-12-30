@@ -5,7 +5,7 @@ import { AudioEngine } from './audio/audio.js';
 import { Match, deal, toLoadout, allShells } from './sim/match.js';
 import { MISSIONS, GUNNERS, CORVANE, BIOMES, TWISTS, PERKS } from './sim/content.js';
 import { WEAPONS, BY_ID } from './sim/weapons.js';
-import { STEP } from './sim/world.js';
+import { World, STEP } from './sim/world.js';
 
 const $ = id => document.getElementById(id), KEY = 'shellwright.v1';
 const PLAYER = { name: 'Wren', style: 'wren', color: '#d98a3d' };
@@ -15,7 +15,7 @@ try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) save = { ...save, 
 const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* ignore */ } };
 
 let view, ui, audio, match = null, game = null, paused = false, ff = false, moveDir = 0, menuWorld = null, screen = 'title', acc = 0, prev = 0;
-let ghost = null, track = null, guideDirty = true, overAt = 0, pending = null, aiLead = 0, holdCam = 0;
+let ghost = null, track = null, guideDirty = true, overAt = 0, pending = null, booted = false;
 const canvas = $('c');
 
 // ---------- helpers ----------
@@ -28,7 +28,10 @@ const menus = {
 };
 function toMenu(name = 'title') {
   match = null; game = null; paused = false; ff = false; pending = null; audio.motor(false); view.setAim(null); view.setGhost(null);
-  const b = pick(BIOMES).id, m = new Match({ seed: newSeed(), biome: b, wind: 2, players: [{ ...PLAYER, team: 0, x: 78, loadout: [] }, { name: '', style: 'vesper', color: '#8a6fb3', team: 1, x: 158, loadout: [] }] });
+  const b = menuWorld || booted ? pick(BIOMES).id : 'salt'; booted = true;
+  // The title camera sits low beside the first tank, so choose ground where that tank stands on the local high point.
+  let seed = newSeed(), low = 1e9; for (let k = 0; k < 60 && low > 1; k++) { const s = newSeed(), w = new World({ seed: s, biome: b }), y = w.ground(78); let top = 0; for (let x = 20; x < 150; x += 2) top = Math.max(top, w.ground(x)); if (top - y < low) { low = top - y; seed = s; } }
+  const m = new Match({ seed, biome: b, wind: 2, players: [{ ...PLAYER, team: 0, x: 78, loadout: [] }, { name: '', style: 'vesper', color: '#8a6fb3', team: 1, x: 158, loadout: [] }] });
   menuWorld = m.world; menuWorld.events.length = 0; view.load(menuWorld); view.setCamera('menu', {}); audio.music('menu', b); show(name, menus[name]());
 }
 const gunner = id => id === 'corvane' ? CORVANE : GUNNERS.find(g => g.id === id) || GUNNERS[0];
