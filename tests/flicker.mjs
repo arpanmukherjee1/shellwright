@@ -1,0 +1,14 @@
+// node tests/flicker.mjs : brightness of each shell's tail over consecutive drawn frames, read straight from the canvas. A steady tail varies slowly; flicker shows as large frame-to-frame jumps.
+import { chromium } from 'playwright-core'; import { spawn } from 'node:child_process'; import { mkdirSync } from 'node:fs'; mkdirSync('.shots/fl', { recursive: true });
+const ids = process.argv[2]?.split(',') || ['ramrod', 'firepot', 'arc', 'rime', 'graviton'], port = 5800 + (Math.random() * 90 | 0), srv = spawn(process.execPath, ['serve.mjs', String(port)], { stdio: 'ignore' }); await new Promise(r => setTimeout(r, 400));
+const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] }); let bad = 0;
+try {
+  const p = await b.newPage({ viewport: { width: 844, height: 390 }, deviceScaleFactor: 1 }); p.on('pageerror', e => { bad = 1; console.log('E', e.message); }); await p.goto(`http://localhost:${port}/`); await p.waitForFunction(() => window.__game?.view.ready, null, { timeout: 40000 });
+  await p.evaluate(() => __game.act('start', { mode: 'range', opts: {} })); await p.waitForTimeout(2500);
+  for (const id of ids) {
+    await p.waitForFunction(() => __game.match.phase === 'aim' && __game.match.cur === 0, null, { timeout: 25000 });
+    const r = await p.evaluate(id => new Promise(done => { const g = __game, t = g.match.tank(0), c = document.getElementById('c'), k = document.createElement('canvas'); k.width = k.height = 40; const x = k.getContext('2d', { willReadFrequently: true }), out = []; t.aim = .85; t.power = 64; g.act('weapon', { id }); g.act('fire'); const old = g.view.frame.bind(g.view); let n = 0;
+      g.view.frame = (w, dt) => { old(w, dt); const s = w.shots[0]; n++; if (s && n > 30 && out.length < 40) { const q = g.view.toScreen(s.x, s.y), f = c.width / innerWidth, v = Math.hypot(s.vx, s.vy) || 1; x.drawImage(c, (q.x - s.vx / v * 5) * f - 12 * f, (q.y + s.vy / v * 5) * f - 12 * f, 24 * f, 24 * f, 0, 0, 40, 40); const d = x.getImageData(0, 0, 40, 40).data, L = []; for (let i = 0; i < d.length; i += 4) L.push(d[i] * .3 + d[i + 1] * .6 + d[i + 2] * .1); L.sort((a, b) => b - a); out.push(L.slice(0, 60).reduce((a, b) => a + b) / 60); } if (out.length >= 40 || (n > 60 && !s)) { delete g.view.frame; done(out); } }; }), id);
+    const jump = r.slice(1).map((v, i) => Math.abs(v - r[i]) / r[i]), worst = Math.max(...jump), mean = jump.reduce((a, b) => a + b, 0) / jump.length; const fail = mean > .05 || r.length < 10; bad ||= fail; console.log(fail ? 'FAIL' : 'ok  ', id.padEnd(9), 'frames', r.length, 'mean jump', (mean * 100).toFixed(1) + '%', 'worst', (worst * 100).toFixed(1) + '%');
+  }
+} catch (e) { bad = 1; console.log(e.message.slice(0, 200)); } finally { await b.close(); srv.kill(); } process.exitCode = bad ? 1 : 0;
