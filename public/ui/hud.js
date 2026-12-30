@@ -1,0 +1,163 @@
+// Battle HUD. Built once, then diffed: update() only touches a node when its value changed.
+import { FAMILIES, weapon, family } from './catalog.js';
+import { shellIcon, familyIcon, famStyle, ico } from './icons.js';
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; };
+const ST = [['burn', 'Burning'], ['wet', 'Soaked'], ['chill', 'Chilled'], ['oil', 'Oiled'], ['stuck', 'Stuck']];
+const SAY = { wet: ['Soaked', 'wet'], frost: ['Chilled', 'chill'], chill: ['Chilled', 'chill'], oil: ['Oiled', 'oil'], burn: ['Burning', 'burn'], fire: ['Burning', 'burn'], stuck: ['Stuck', 'stuck'], blackout: ['Shields down', 'volt'] };
+const cnt = (n) => (n === Infinity || n == null || n > 98 ? '\u221e' : String(n));
+const P = (r, d) => { const a = (d * Math.PI) / 180; return `${(80 + Math.cos(a) * r).toFixed(1)} ${(80 - Math.sin(a) * r).toFixed(1)}`; };
+
+const angDial = () => `<svg class="face" viewBox="0 0 160 92" aria-hidden="true"><path class="pl" d="M4 88A76 76 0 0 1 156 88Z"/><path class="rm" d="M4 88A76 76 0 0 1 156 88"/>${Array.from({ length: 37 }, (_, i) => { const d = i * 5, m = d % 30 === 0; return `<path d="M${P(70, d)}L${P(m ? 58 : d % 10 ? 66 : 63, d)}"${m ? ' class="mj"' : ''}/>`; }).join('')}<g class="nd"><path d="M80 78.600L146 80 80 81.400Z"/></g></svg>`;
+const powDial = () => `<svg class="face" viewBox="0 0 160 92" aria-hidden="true"><path class="pl" d="M4 88A76 76 0 0 1 156 88Z"/><path class="rm" d="M4 88A76 76 0 0 1 156 88"/><path class="hot" d="M${P(64, 36)}A64 64 0 0 1 ${P(64, 0)}"/>${Array.from({ length: 41 }, (_, i) => { const d = 180 - i * 4.5, m = i % 10 === 0; return `<path d="M${P(70, d)}L${P(m ? 58 : i % 2 ? 66 : 63, d)}"${m ? ' class="mj"' : ''}/>`; }).join('')}<g class="nd"><path d="M80 78.600L146 80 80 81.400Z"/></g></svg>`;
+const dial = (k, label, face) => `<div class="dial ${k}" role="group" aria-label="${label}"><button class="nb" data-n="${k}-" aria-label="Lower ${label.toLowerCase()}">${ico('minus')}</button><div class="read">${face}<span class="lb1">${label}</span><output class="num">0</output></div><button class="nb" data-n="${k}+" aria-label="Raise ${label.toLowerCase()}">${ico('plus')}</button></div>`;
+
+export class HUD {
+  constructor(root, act, ui) {
+    this.act = act; this.ui = ui; this.v = {}; this.plates = new Map(); this.loadKey = [];
+    const r = this.el = el(`<div class="hud" hidden>
+      <div class="top"><div class="side l"></div>
+        <div class="mid"><div class="wind" role="img"><svg viewBox="0 0 200 26" aria-hidden="true"><path class="tk" d="${Array.from({ length: 25 }, (_, i) => `M${4 + i * 8} 25v${i % 2 ? -4 : i % 12 === 0 ? -11 : -7}`).join('')}"/></svg><i class="wf"></i><i class="wp"></i><b class="wn"></b></div><div class="rd"><span class="rn"></span><span class="tw" hidden></span><span class="tm" hidden></span></div><p class="obj"></p></div>
+        <div class="side r"></div><button class="ps" type="button" aria-label="Pause">${ico('pause')}</button></div>
+      <div class="ban" role="status"><span></span></div>
+      <div class="bot">
+        <div class="dials">${dial('a', 'Angle', angDial())}${dial('p', 'Power', powDial())}</div>
+        <button class="cur" type="button" aria-haspopup="dialog"><span class="ci"></span><span class="cx"><b></b><small></small></span><em></em><span class="ct">${ico('tray')}</span></button>
+        <div class="rack" role="listbox" aria-label="Shells"></div>
+        <div class="move" role="group" aria-label="Move"><button data-m="-1" aria-label="Move left">${ico('left')}</button><span class="fu"><i><u></u></i><small>Fuel</small></span><button data-m="1" aria-label="Move right">${ico('right')}</button></div>
+        <div class="trig"><button class="fire" type="button"><span>Fire</span></button><button class="ff" type="button" aria-pressed="false">${ico('ff')}<span>Faster</span></button></div>
+      </div>
+      <p class="lock" role="status"></p><div class="tip" role="tooltip" hidden></div>
+      <div class="tray" role="dialog" aria-label="All shells" hidden><header><h2>Shell rack</h2><p class="td"></p><button class="tc" type="button" aria-label="Close shell rack">${ico('close')}</button></header><div class="tb"></div></div>
+    </div>`);
+    root.append(r); const q = (s) => r.querySelector(s); this.q = q;
+    this.n = { L: q('.side.l'), R: q('.side.r'), wind: q('.wind'), wf: q('.wf'), wp: q('.wp'), wn: q('.wn'), rn: q('.rn'), tw: q('.tw'), tm: q('.tm'), obj: q('.obj'), ban: q('.ban'), bt: q('.ban span'), an: q('.a .nd'), pn: q('.p .nd'), av: q('.a .num'), pv: q('.p .num'), fu: q('.fu u'), fl: q('.fu small'), rack: q('.rack'), ci: q('.ci'), cn: q('.cx b'), cd: q('.cx small'), cc: q('.cur em'), cur: q('.cur'), fire: q('.fire'), ft: q('.fire span'), ff: q('.ff'), lock: q('.lock'), tip: q('.tip'), tray: q('.tray'), tb: q('.tb'), td: q('.td'), bot: q('.bot') };
+    // Pointer presses must not steal focus: Space belongs to Fire.
+    r.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+    r.addEventListener('contextmenu', (e) => e.preventDefault());
+    r.addEventListener('keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && e.target.closest('button')) e.stopPropagation(); });
+    r.querySelectorAll('.nb').forEach((b) => { const k = b.dataset.n, d = k[1] === '+' ? 1 : -1, one = () => act('nudge', k[0] === 'a' ? { da: d } : { dp: d }); this.hold(b, one); });
+    r.querySelectorAll('.move button').forEach((b) => {
+      const dir = +b.dataset.m, off = () => { if (this.moving === dir) { this.moving = 0; b.classList.remove('dn'); act('move', { dir: 0 }); } }, on = () => { if (this.moving === dir) return; this.moving = dir; b.classList.add('dn'); act('move', { dir }); };
+      b.addEventListener('pointerdown', (e) => { if (e.button) return; try { b.setPointerCapture(e.pointerId); } catch { /* synthetic */ } on(); }); for (const n of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) b.addEventListener(n, off);
+      b.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); on(); } }); b.addEventListener('keyup', off);
+    });
+    this.n.fire.addEventListener('click', () => { if (!this.n.fire.disabled) act('fire'); });
+    this.n.ff.addEventListener('click', () => act('ff', { on: !this.v.ff }));
+    q('.ps').addEventListener('click', () => act('pause')); q('.tc').addEventListener('click', () => this.openTray(false)); this.n.cur.addEventListener('click', () => this.openTray(this.n.tray.hidden));
+    for (const box of [this.n.rack, this.n.tb]) this.shells(box);
+    this.n.rack.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { this.n.rack.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
+    this.floats = []; this.pool = Array.from({ length: 28 }, () => { const e = el('<div class="fl"><span></span></div>'); root.append(e); return { e, s: e.firstChild, on: false }; }); this.loop = this.loop.bind(this);
+  }
+  hold(b, fn) {
+    let t = 0, n = 0; const stop = () => { clearTimeout(t); t = 0; b.classList.remove('dn'); }, rep = () => { fn(); n++; t = setTimeout(rep, n > 14 ? 28 : 65); };
+    b.addEventListener('pointerdown', (e) => { if (e.button || b.disabled) return; try { b.setPointerCapture(e.pointerId); } catch { /* synthetic */ } stop(); n = 0; b.classList.add('dn'); fn(); t = setTimeout(rep, 340); });
+    for (const k of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(k, stop);
+    b.addEventListener('click', (e) => { if (e.detail === 0) fn(); }); // keyboard and assistive tech
+  }
+  shells(box) {
+    let t = 0, long = false; const tray = box === this.n.tb, at = (e) => e.target.closest('[data-w]'), show = (b) => this.describe(b, tray);
+    box.addEventListener('click', (e) => { const b = at(e); if (!b) return; if (long) { long = false; return; } if (b.getAttribute('aria-disabled') === 'true') return; this.act('weapon', { id: b.dataset.w }); this.hideTip(); if (tray) this.openTray(false); });
+    box.addEventListener('pointerdown', (e) => { const b = at(e); long = false; clearTimeout(t); if (b && e.pointerType !== 'mouse') t = setTimeout(() => { long = true; show(b); }, 420); });
+    for (const n of ['pointerup', 'pointercancel', 'pointerleave', 'scroll']) box.addEventListener(n, (e) => { clearTimeout(t); if (!tray && (n !== 'pointerup' || e.pointerType !== 'mouse')) this.hideTip(); });
+    box.addEventListener('pointerover', (e) => { const b = at(e); if (b && e.pointerType === 'mouse') show(b); }); box.addEventListener('focusin', (e) => { const b = at(e); if (b && b.matches(':focus-visible')) show(b); }); box.addEventListener('focusout', () => { if (!tray) this.hideTip(); });
+  }
+  describe(b, tray) {
+    const w = weapon(b.dataset.w); if (tray) { this.n.td.textContent = `${w.name}. ${w.desc}`; return; }
+    const t = this.n.tip, r = b.getBoundingClientRect(); t.innerHTML = `<b>${esc(w.name)}</b><i style="${famStyle(w.id)}">${esc(family(w.family).name)}</i><p>${esc(w.desc)}</p>`; t.hidden = false;
+    const W = t.offsetWidth, x = Math.max(8, Math.min(innerWidth - W - 8, r.left + r.width / 2 - W / 2)); t.style.transform = `translate(${x}px,${r.top - t.offsetHeight - 10}px)`;
+  }
+  hideTip() { this.n.tip.hidden = true; }
+  openTray(on) { const t = this.n.tray; if (t.hidden === !on) return; t.hidden = !on; this.hideTip(); this.n.cur.setAttribute('aria-expanded', on); if (on) { this.n.td.textContent = 'Point at a shell, or hold it, to read what it does.'; const s = t.querySelector('[aria-selected=true]'); s?.scrollIntoView({ block: 'nearest' }); if (this.ui.keyed) (s || t.querySelector('[data-w]'))?.focus(); } }
+  get trayOpen() { return !this.n.tray.hidden; }
+  show(on) { this.el.hidden = !on; if (!on) { this.openTray(false); this.hideTip(); if (this.moving) { this.moving = 0; this.act('move', { dir: 0 }); } } }
+  reset() { this.v = {}; this.plates.clear(); this.n.L.textContent = this.n.R.textContent = ''; this.loadKey = []; this.tideSaid = 0; this.clearFloats(); this.n.ban.classList.remove('go'); }
+
+  // ---- per frame
+  set(k, v, fn) { if (this.v[k] !== v) { this.v[k] = v; fn(v); } }
+  update(s) {
+    const n = this.n, T = s.tanks || [];
+    let sig = ''; for (const t of T) sig += t.id + (t.team === 0 ? 'l' : 'r'); this.set('sig', sig, () => this.build(T)); for (const t of T) this.plate(t, s);
+    const w = Math.round((s.wind || 0) * 10) / 10; this.set('wind', w, () => { const k = Math.max(-1, Math.min(1, w / 7)); n.wf.style.transform = `scaleX(${k})`; n.wp.style.transform = `translateX(${k * 96}px)`; n.wn.textContent = w === 0 ? 'Still' : Math.abs(w).toFixed(1); n.wind.dataset.d = w > 0 ? 'r' : w < 0 ? 'l' : ''; n.wind.setAttribute('aria-label', w === 0 ? 'No wind' : `Wind ${Math.abs(w).toFixed(1)} metres per second to the ${w > 0 ? 'right' : 'left'}`); });
+    this.set('round', s.round ?? 1, (r) => (n.rn.textContent = `Round ${r}`)); this.set('twist', s.twist?.name || '', (x) => { n.tw.textContent = x; n.tw.hidden = !x; n.tw.title = s.twist?.desc || ''; }); const tm = s.timer > 0 ? Math.ceil(s.timer) : 0; this.set('timer', tm, () => { n.tm.hidden = !tm; n.tm.textContent = tm; n.tm.classList.toggle('low', tm <= 5); });
+    this.set('obj', s.objective || '', (o) => { n.obj.textContent = o; n.obj.hidden = !o; n.obj.classList.remove('go'); void n.obj.offsetWidth; n.obj.classList.add('go'); });
+    const me = T.find((t) => t.id === s.me) || T[0]; const a = Math.round((s.angle || 0) * 10) / 10, p = Math.round(s.power || 0), deg = me && me.aim != null ? Math.round(me.aim * 573) / 10 : a;
+    this.set('angle', Math.round(a), (x) => (n.av.textContent = x + '\u00b0')); this.set('deg', deg, () => n.an.setAttribute('transform', `rotate(${-deg} 80 80)`));
+    this.set('power', p, () => { n.pv.textContent = p; n.pn.setAttribute('transform', `rotate(${-(180 - p * 1.8)} 80 80)`); });
+    const f = s.maxFuel ? Math.round(Math.max(0, Math.min(1, (s.fuel || 0) / s.maxFuel)) * 100) / 100 : 0; this.set('fuel', f, () => { n.fu.style.transform = `scaleX(${f})`; }); this.set('fuelm', Math.round((s.fuel || 0) * 1), (m) => (n.fl.textContent = m > 0 ? `${m} m` : 'No fuel'));
+    this.rack(s.loadout || []); this.set('wid', s.weapon?.id ?? 'ramrod', (id) => this.pickShell(id));
+    this.set('cross', !!s.crossfire, (x) => { n.ft.textContent = x ? 'Lock in' : 'Fire'; this.el.classList.toggle('cross', x); });
+    this.set('can', !!s.canFire, (x) => (n.fire.disabled = !x)); this.set('ff', !!s.ff, (x) => { n.ff.setAttribute('aria-pressed', x); });
+    const ph = s.locked && s.phase !== 'flight' && s.phase !== 'over' ? 'locked' : s.phase || 'aim';
+    this.set('phase', ph, () => { this.el.dataset.phase = ph; n.bot.inert = false; for (const c of n.bot.children) if (!c.classList.contains('trig')) c.inert = ph !== 'aim'; if (ph !== 'aim') { this.openTray(false); this.hideTip(); } });
+    const foe = ph === 'enemy' ? T.find((t) => t.id === s.turn && t.team !== me?.team) || T.find((t) => !t.dead && t.team !== me?.team) : null;
+    this.set('lock', ph === 'locked' ? 'Shot locked in. Waiting for the other gun.' : '', (x) => { n.lock.textContent = x; n.lock.classList.toggle('on', !!x); });
+    this.set('active', ph === 'enemy' ? foe?.id : ph === 'aim' || ph === 'locked' ? me?.id : this.v.active, (id) => { for (const [k, q] of this.plates) q.e.classList.toggle('act', k === id); });
+    const duo = s.mode === 'local'; this.set('ban', ph === 'enemy' ? `e${foe?.id}.${s.round}` : ph === 'aim' ? `a${me?.id}.${s.round}` : this.v.ban, () => { const own = ph === 'aim'; this.banner(own ? (duo ? `${me?.name}, your shot` : s.crossfire ? 'Aim, then lock in' : 'Your shot') : `${foe?.name || 'The enemy'} is ranging`, own); });
+  }
+  banner(t, own) { const b = this.n.ban; this.n.bt.textContent = t; b.classList.toggle('own', own); b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); }
+  build(T) {
+    this.n.L.textContent = this.n.R.textContent = ''; this.plates.clear(); const h = T.some((t) => t.team === 0) ? 0 : T[0]?.team; let r = 0; for (const t of T) if (t.team !== h) r++;
+    for (const t of T) {
+      const e = el(`<div class="plate"><div class="nm"><b></b><span class="sts"></span><output></output></div><div class="hb" role="meter" aria-valuemin="0" aria-label="Hull"><i class="lag"></i><i class="val"></i><svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><path d="M10 0v8M20 0v8M30 0v8M40 0v8M50 0v8M60 0v8M70 0v8M80 0v8M90 0v8"/></svg></div><div class="sb"><i></i></div></div>`); const q = (s) => e.querySelector(s);
+      e.style.setProperty('--tc', t.color || '#d9ab62'); q('b').textContent = t.name || (t.team === h ? 'You' : 'Enemy'); (t.team === h ? this.n.L : this.n.R).append(e); this.plates.set(t.id, { e, hp: q('.val'), lag: q('.lag'), sh: q('.sb i'), sb: q('.sb'), num: q('output'), st: q('.sts'), hb: q('.hb'), v: {} });
+    }
+    this.n.R.classList.toggle('many', r > 1);
+  }
+  plate(t) {
+    const p = this.plates.get(t.id); if (!p) return; const v = p.v, hp = Math.max(0, Math.round(t.hp || 0)), mx = t.maxHp || 200, sh = Math.max(0, Math.round(t.shield || 0));
+    if (v.hp !== hp || v.mx !== mx) { const k = Math.min(1, hp / mx); v.hp = hp; v.mx = mx; p.hp.style.transform = p.lag.style.transform = `scaleX(${k})`; p.e.classList.toggle('low', k <= 0.3 && k > 0); p.hb.setAttribute('aria-valuemax', mx); p.hb.setAttribute('aria-valuenow', hp); }
+    if (v.sh !== sh || v.n !== hp) { v.sh = sh; v.n = hp; p.num.textContent = t.dead ? 'Lost' : sh ? `${hp}+${sh}` : hp; p.sb.classList.toggle('on', sh > 0); p.sh.style.transform = `scaleX(${Math.min(1, sh / 60)})`; }
+    if (v.dead !== !!t.dead) { v.dead = !!t.dead; p.e.classList.toggle('dead', v.dead); p.num.textContent = v.dead ? 'Lost' : p.num.textContent; }
+    const s = t.status || {}, k = (s.burn | 0) + (s.wet | 0) * 10 + (s.chill | 0) * 100 + (s.oil | 0) * 1e3 + (s.stuck | 0) * 1e4;
+    if (v.st !== k) { v.st = k; p.st.innerHTML = ST.filter(([q]) => s[q] > 0).map(([q, l]) => `<span class="st ${q}" title="${l}, ${s[q]} more" role="img" aria-label="${l}, ${s[q]} turns">${ico(q)}<small>${s[q]}</small></span>`).join(''); }
+  }
+  rack(L) {
+    const K = this.loadKey; let same = K.length === L.length * 2; if (same) for (let i = 0; i < L.length; i++) if (K[i * 2] !== L[i].id) { same = false; break; }
+    if (!same) {
+      K.length = 0; for (const l of L) K.push(l.id, l.n);
+      this.n.rack.innerHTML = L.map((l) => `<button class="sl" type="button" role="option" data-w="${esc(l.id)}" style="${famStyle(l.id)}" aria-label="${esc(weapon(l.id).name)}">${shellIcon(l.id)}<em></em></button>`).join('');
+      const by = new Map(); for (const l of L) { const f = weapon(l.id).family; if (!by.has(f)) by.set(f, []); by.get(f).push(l); }
+      this.n.tb.innerHTML = [...by].sort((a, b) => FAMILIES.findIndex((f) => f.id === a[0]) - FAMILIES.findIndex((f) => f.id === b[0])).map(([f, ls]) => `<section style="--fam:${family(f).color}"><h3>${familyIcon(f)}${esc(family(f).name)}</h3>${ls.map((l) => `<button class="tr" type="button" role="option" data-w="${esc(l.id)}">${shellIcon(l.id)}<span>${esc(weapon(l.id).name)}</span><em></em></button>`).join('')}</section>`).join('');
+      this.btn = L.map((l) => [this.n.rack.querySelector(`[data-w="${l.id}"]`), this.n.tb.querySelector(`[data-w="${l.id}"]`)]); L.forEach((l, i) => this.count(i, l.n)); this.v.wid = undefined; this.v.cn = undefined; return;
+    }
+    for (let i = 0; i < L.length; i++) if (K[i * 2 + 1] !== L[i].n) { K[i * 2 + 1] = L[i].n; this.count(i, L[i].n); if (L[i].id === this.v.wid) this.n.cc.textContent = cnt(L[i].n); }
+  }
+  count(i, n) { for (const b of this.btn[i]) { if (!b) continue; b.querySelector('em').textContent = n === Infinity && b.className[0] === 't' ? '' : cnt(n); const o = n < 1; b.classList.toggle('out', o); b.setAttribute('aria-disabled', o); } }
+  pickShell(id) {
+    const w = weapon(id); this.n.ci.innerHTML = shellIcon(id); this.n.cur.style.cssText = famStyle(id); this.n.cn.textContent = w.name; this.n.cd.textContent = w.desc; const i = this.loadKey.indexOf(id); this.n.cc.textContent = i < 0 ? '' : cnt(this.loadKey[i + 1]);
+    this.el.querySelectorAll('[data-w]').forEach((b) => b.setAttribute('aria-selected', b.dataset.w === id)); const b = this.n.rack.querySelector(`[data-w="${id}"]`), R = this.n.rack;
+    if (b) { const x = b.offsetLeft - R.offsetLeft; if (x < R.scrollLeft + 20) R.scrollLeft = x - 40; else if (x + b.offsetWidth > R.scrollLeft + R.clientWidth - 20) R.scrollLeft = x + b.offsetWidth - R.clientWidth + 40; }
+  }
+
+  // ---- world-anchored callouts, transforms only
+  float(kind, text, x, y, key, amt = 0) {
+    const now = performance.now(); if (key) { const o = this.floats.find((f) => f.key === key && now - f.t0 < 620); if (o && kind !== 'dm') return; if (o) { o.amt += amt; o.s.textContent = o.amt; o.t0 = now; o.x = x; o.y = y; this.pop(o); return; } }
+    let f = this.pool.find((p) => !p.on); if (!f) { f = this.floats.shift(); if (!f) return; }
+    Object.assign(f, { on: true, key, amt, x, y, t0: now, kind, life: kind === 'cb' ? 1700 : kind === 'dm' ? 1250 : 1400, lane: 0 }); if (kind !== 'dm') for (const o of this.floats) if (o !== f && o.kind !== 'dm' && Math.abs(o.x - x) < 18 && now - o.t0 < 1100) f.lane = Math.max(f.lane, o.lane + 1);
+    f.s.textContent = text; f.e.className = `fl on ${kind}`; f.big = 1; this.floats.push(f); this.pop(f); if (!this.raf) this.raf = requestAnimationFrame(this.loop);
+  }
+  pop(f) { if (f.kind === 'dm') f.big = f.amt >= 60 ? 1.7 : f.amt >= 30 ? 1.3 : 1; }
+  loop(ts) {
+    this.raf = 0; const sc = this.scr; const W = innerWidth, H = innerHeight;
+    for (let i = this.floats.length; i--;) {
+      const f = this.floats[i], t = (ts - f.t0) / f.life; if (t >= 1 || !sc) { f.on = false; f.e.className = 'fl'; f.e.style.transform = 'translate(-999px,-999px)'; this.floats.splice(i, 1); continue; }
+      let p; try { p = sc(f.x, f.y); } catch { p = null; } if (!p) continue; const u = Math.max(0, t), rise = f.kind === 'dm' ? 46 * (1 - (1 - u) ** 3) : 20 * (1 - (1 - u) ** 3) + 56 + f.lane * 28, s = f.big * (u < 0.12 ? 0.6 + (u / 0.12) * 0.62 : u < 0.22 ? 1.22 - ((u - 0.12) / 0.1) * 0.22 : 1);
+      f.e.style.transform = `translate(${Math.max(56, Math.min(W - 56, p.x)).toFixed(1)}px,${Math.max(84, Math.min(H - 40, p.y - rise)).toFixed(1)}px) scale(${s.toFixed(3)})`; f.e.style.opacity = u > 0.72 ? ((1 - u) / 0.28).toFixed(2) : 1;
+    }
+    if (this.floats.length) this.raf = requestAnimationFrame(this.loop);
+  }
+  clearFloats() { for (const f of this.floats) { f.on = false; f.e.className = 'fl'; f.e.style.transform = 'translate(-999px,-999px)'; } this.floats.length = 0; }
+  event(e, world, toScreen) {
+    if (toScreen) this.scr = toScreen; const tk = e.tank != null ? world?.tanks?.find((t) => t.id === e.tank) : null;
+    if (e.t === 'hit') this.float('dm', Math.round(e.dmg), e.x ?? tk?.x, (e.y ?? tk?.y ?? 0) + 2, 'd' + e.tank, Math.round(e.dmg));
+    else if (e.t === 'combo') this.float('cb', e.name, e.x, e.y + 3, 'c' + e.name + Math.round(e.x / 10));
+    else if (e.t === 'status' && tk) { const s = SAY[e.kind]; if (s) this.float('sx ' + s[1], s[0], tk.x, tk.y + 5, 's' + e.tank + e.kind); }
+    else if (e.t === 'heal' && tk && e.amount > 0) this.float('sx heal', `+${Math.round(e.amount)} hull`, tk.x, tk.y + 5);
+    else if (e.t === 'shield' && tk) this.float('sx volt', 'Shield up', tk.x, tk.y + 5); else if (e.t === 'swap') { const a = world?.tanks?.find((t) => t.id === e.a); if (a) this.float('cb', 'Swapped', a.x, a.y + 6); }
+    else if (e.t === 'death') this.float('cb', `${tk?.name || 'Crawler'} is out`, e.x, e.y + 8);
+    else if (e.t === 'tide' && !this.tideSaid) { this.tideSaid = 1; this.ui.toast('The tide is rising. Keep to high ground.'); }
+  }
+}
+export { cnt };
+

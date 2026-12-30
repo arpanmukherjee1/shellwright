@@ -1,0 +1,189 @@
+/* Shellwright interface: screens, battle HUD, story scenes.
+
+DATA PER SCREEN (every field optional)
+  title     {save:{done:{[missionId]:stars}, unlocked, best, run}}
+  campaign  {done:{[missionId]:stars}, unlocked:n, select:i}         missions come from sim/content.js
+  duel      {last:{gunner,skill,biome}}        crossfire: same
+  gauntlet  {best, run:{n,hp,maxHp,perks:[perkId]}|null}
+  local     {last:{names:[a,b],cross,biome}}
+  arsenal   {select:weaponId}
+  settings  {quality:'auto'|'low'|'medium'|'high', sfx:0..1, music:0..1, shake:bool, guide:'off'|'short'|'long', from:'title'|'pause'}
+  draft     {title, who, hands:[[{id,n}],...]}  -> pick{id:index}
+  reward    {n, hp, maxHp, options:[{kind:'perk',id,name,desc}|{kind:'crate',name,desc,items:[{id,n}]}]} -> pick{id:index}
+  pass      {name, color, text}                 -> ready
+  pause     {objective, mode}                   -> resume | retry | nav{to:'settings'} | quit
+  result    {title, won, draw, mode, stars:0..3, stats:[{label,value,foe}], text, canRetry, next:label|null} -> next | retry | quit
+  battle    {}  shows the HUD on the first hud(state) after it
+HUD STATE  as in docs/04-TECH-SPEC.md, plus optional ff, mode ('local' names the banner), timer (seconds left).
+
+ACTS  start{mode,opts}: duel/crossfire {gunner,skill:0..2,biome:id|'random'} · gauntlet {resume} · local {names,cross,biome} · range {weapon}
+      mission{i} (0-based) nudge move weapon fire ff pause resume quit retry next pick ready setting, and nav{to} for menu moves.
+      tap (no payload) marks a selection inside a screen, for a click sound. If nav is not handled the UI moves by itself. */
+import { WEAPONS, FAMILIES, GUNNERS, BIOMES, MISSIONS, weapon, biome } from './catalog.js';
+import { shellIcon, familyIcon, famStyle, ico } from './icons.js';
+import { portrait } from './portraits.js';
+import { wordmark, regionArt, seabed, station, MAPW, MAPH } from './art.js';
+import { Diagram } from './diagrams.js';
+import { HUD } from './hud.js';
+import { Story } from './story.js';
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstChild; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const stars = (n, max = 3) => `<span class="stars" role="img" aria-label="${n} of ${max} stars">${Array.from({ length: max }, (_, i) => `<i class="${i < n ? 'on' : ''}">${ico('star')}</i>`).join('')}</span>`;
+const pips = (n) => `<span class="pips" role="img" aria-label="Weight ${n}">${n ? '<i></i>'.repeat(n) : '<s>Free</s>'}</span>`;
+const SKILL = [['Steady', 'Wide first guess, slow to correct.'], ['Sharp', 'Finds the range in a few shots.'], ['Merciless', 'Expect the second shell to land.']];
+const REACT = {
+  iron: 'Iron shatters a chilled tank for 1.6 times the damage.', scatter: 'Small shells still shatter the chilled. Many small hits add up.', fire: 'Fire on oil becomes an Inferno: triple damage. Water puts it out.', frost: 'Frost on a wet tank freezes it in place. Iron then shatters it.',
+  volt: 'Volt on anything wet is Conduction: double damage, and it spreads.', earth: 'Ground you move stays moved. Bury a tank or drop it into the brine.', gravity: 'A well bends every shell that passes, including yours.', clock: 'Set it, then keep the enemy where you left it.',
+};
+const NUM = ['one', 'two', 'three', 'four'];
+const seg = (key, label, opts, val, extra = '') => `<div class="seg" role="radiogroup" aria-label="${esc(label)}" data-seg="${key}" ${extra}>${opts.map(([v, t]) => `<button type="button" role="radio" data-v="${esc(v)}" aria-checked="${String(v) === String(val)}">${esc(t)}</button>`).join('')}</div>`;
+const regions = (val) => `<div class="regions" role="radiogroup" aria-label="Region" data-seg="biome"><button type="button" role="radio" data-v="random" aria-checked="${!val || val === 'random'}"><span class="any">${ico('wind')}</span><b>Anywhere</b></button>${BIOMES.map((b) => `<button type="button" role="radio" data-v="${b.id}" aria-checked="${b.id === val}">${regionArt(b.id)}<b>${esc(b.name)}</b></button>`).join('')}</div>`;
+
+export class UI {
+  constructor(root, act) {
+    this.root = root; this.raw = act || (() => {}); this.cache = {}; this.stamp = 0; this.keyed = false; this.name = null; root.classList.add('ui'); root.setAttribute('translate', 'no');
+    this.hudv = new HUD(root, (n, p) => this.act(n, p), this); this.layer = el('<div class="layer"></div>'); this.toasts = el('<div class="toasts" role="status" aria-live="polite"></div>'); root.append(this.layer, this.toasts); this.scene = new Story(root);
+    addEventListener('pointerdown', () => { this.keyed = false; }, true); addEventListener('keydown', (e) => this.key(e), true);
+    root.addEventListener('click', (e) => { const b = e.target.closest('[data-nav],[data-do]'); if (!b || b.disabled) return; if (b.dataset.nav) this.nav(b.dataset.nav); else this.act(b.dataset.do, b.dataset.p ? JSON.parse(b.dataset.p) : {}); });
+    root.addEventListener('dragstart', (e) => e.preventDefault());
+  }
+  act(n, p = {}) { return this.raw(n, p); }
+  nav(to) { const s = this.stamp; this.act('nav', { to }); if (this.stamp === s) this.screen(to, this.cache[to] || {}); }
+  hud(state) { if (this.name !== 'battle' || this.scene.active) return; if (this.wait) { this.wait = false; this.hudv.show(true); } this.hudv.update(state); }
+  event(e, world, toScreen) { if (e && this.name === 'battle' && !this.scene.active) this.hudv.event(e, world, toScreen); }
+  story(scene, onDone) { this.hudv.show(false); this.hudv.clearFloats(); this.wait = true; this.toasts.textContent = ''; this.scene.play(scene, onDone); }
+  toast(text) {
+    if (!text) return; const t = el(`<p>${esc(text)}</p>`); while (this.toasts.children.length > 1) this.toasts.firstChild.remove(); this.toasts.append(t); setTimeout(() => t.classList.add('bye'), 2200 + String(text).length * 45); setTimeout(() => t.remove(), 2700 + String(text).length * 45);
+  }
+
+  screen(name, data = {}) {
+    data = data || {}; this.stamp++; const was = this.name; if (name === 'draft' && was !== 'draft') this.from = ['duel', 'crossfire', 'gauntlet', 'local'].includes(was) ? was : 'title'; this.name = name; this.cache[name] = data; this.diagram?.stop(); this.diagram = null; this.root.dataset.screen = name;
+    if (name === 'battle') { this.layer.textContent = ''; this.layer.className = 'layer'; if (was !== 'pause' && was !== 'pass' && was !== 'settings') { this.hudv.reset(); this.wait = true; this.hudv.show(false); } else if (!this.wait) this.hudv.show(true); document.activeElement?.blur?.(); return; }
+    const over = name === 'pause'; this.hudv.show(false); if (!over && name !== 'settings' && name !== 'pass') { this.scene.close(); this.hudv.clearFloats(); } this.hudv.n.ban.classList.remove('go');
+    const s = (this[`_${name}`] || this._title).call(this, data); s.classList.add('scr', `s-${name}`); this.layer.className = `layer on l-${name}`; this.layer.replaceChildren(s); this.ready?.(); this.ready = null;
+    const f = s.querySelector('[data-first]') || s.querySelector('h1'); if (f) { if (f.tagName === 'H1') f.tabIndex = -1; if (this.keyed || f.tagName === 'H1') f.focus({ preventScroll: true }); }
+  }
+  bar(title, back = 'title', sub = '') { return `<header class="bar"><button class="back" type="button" ${back === 'resume' ? 'data-do="resume"' : `data-nav="${back}"`} aria-label="Back">${ico('back')}</button><h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ''}</header>`; }
+  // Radio-style groups share one handler. cb(key, value)
+  segs(s, cb) { s.addEventListener('click', (e) => { const b = e.target.closest('[role=radio]'), g = b?.closest('[data-seg]'); if (!g || b.getAttribute('aria-checked') === 'true') return; for (const q of g.querySelectorAll('[role=radio]')) q.setAttribute('aria-checked', q === b); this.act('tap'); cb(g.dataset.seg, b.dataset.v); }); }
+
+  _title({ save = {} }) {
+    const done = save.done || {}, k = clamp((save.unlocked || 1) - 1, 0, 11), m = MISSIONS[k], fresh = !Object.keys(done).length, all = Object.keys(done).length >= 12;
+    const items = [
+      ['campaign', 'Campaign', fresh ? 'Twelve missions down to the deep' : all ? 'All twelve missions finished' : `Mission ${k + 1}: ${m.name}`], ['duel', 'Duel', 'One gunner, one crate each'], ['crossfire', 'Crossfire', 'Both sides fire at the same moment'],
+      ['gauntlet', 'Gauntlet', save.run ? `Fight ${save.run.n} is waiting` : save.best ? `Best run: ${save.best} ${save.best === 1 ? 'win' : 'wins'}` : 'Fight until your hull gives out'], ['local', 'Two players', 'Pass one device'], ['range', 'Proving ground', 'Every shell, no limits'],
+    ];
+    const s = el(`<main><div class="brand"><h1>${wordmark()}</h1><p>Artillery on the floor of a drained sea</p></div>
+      <nav class="drum" aria-label="Main menu"><span class="tkx" aria-hidden="true"></span><i class="ptr" aria-hidden="true"></i>${items.map(([id, t, d], i) => `<button type="button" ${id === 'range' ? `data-do="start" data-p='{"mode":"range","opts":{}}'` : `data-nav="${id}"`} ${i ? '' : 'data-first'}><b>${t}</b><small>${esc(d)}</small></button>`).join('')}</nav>
+      <div class="also"><button type="button" data-nav="arsenal">${ico('tray')}Arsenal</button><button type="button" data-nav="settings">${ico('wrench')}Settings</button></div></main>`);
+    const ptr = s.querySelector('.ptr'), D = s.querySelector('.drum'), to = (b) => { ptr.style.transform = `translate(${b.offsetLeft}px,${b.offsetTop + b.offsetHeight / 2}px)`; D.querySelectorAll('button').forEach((q) => q.classList.toggle('at', q === b)); };
+    const on = (e) => { const b = e.target.closest('.drum button'); if (b) to(b); }; s.addEventListener('pointerover', on); s.addEventListener('focusin', on); this.ready = () => to(D.querySelector('button')); return s;
+  }
+
+  _campaign({ done = {}, unlocked = 1, select }) {
+    const star = (i) => done[MISSIONS[i].id ?? i + 1] ?? done[i] ?? 0, total = MISSIONS.reduce((a, _, i) => a + star(i), 0); let cur = clamp(select ?? unlocked - 1, 0, 11);
+    const s = el(`<main>${this.bar('Campaign', 'title', `${total} of 36 stars`)}<div class="cbody"><div class="map" tabindex="-1"><div class="mapi">${seabed(unlocked - 1)}
+      ${BIOMES.map((b, i) => `<h2 style="left:${([0, 240, 480, 720, 1080][i] / MAPW) * 100}%">${esc(b.name)}</h2>`).join('')}
+      ${MISSIONS.map((m, i) => { const p = station(i), open = i < unlocked; return `<button type="button" class="pin${open ? '' : ' shut'}${star(i) ? ' won' : ''}${i === unlocked - 1 ? ' now' : ''}" data-i="${i}" ${i === cur ? 'data-first' : ''} style="left:${(p.x / MAPW) * 100}%;top:${((p.y - 40) / MAPH) * 100}%" aria-label="Mission ${i + 1}, ${esc(m.name)}${open ? `, ${star(i)} stars` : ', locked'}"><b>${open ? i + 1 : ico('lock')}</b>${star(i) ? `<span>${[0, 1, 2].map((q) => `<i class="${q < star(i) ? 'on' : ''}"></i>`).join('')}</span>` : ''}</button>`; }).join('')}
+      </div></div><section class="brief" aria-live="polite"></section></div></main>`);
+    const B = s.querySelector('.brief'), map = s.querySelector('.map');
+    const pick = (i, scroll) => {
+      cur = i; const m = MISSIONS[i], open = i < unlocked, foes = m.foes || [m.gunner]; s.querySelectorAll('.pin').forEach((p) => p.setAttribute('aria-current', +p.dataset.i === i));
+      B.innerHTML = `<div class="foes${foes.length > 1 ? ' two' : ''}">${[...new Set(foes)].map((f) => portrait(f)).join('')}</div><div class="bt"><p class="wh">${esc(biome(m.biome).name)}, mission ${i + 1}</p><h3>${esc(m.name)}</h3><p>${esc(open ? m.beat : `Finish mission ${i} to open this one.`)}</p><p class="rl"><b>${esc(m.rule)}</b>${m.objective ? `<span>${esc(m.objective)}</span>` : ''}</p></div>
+        <div class="bg">${open ? stars(star(i)) : ''}<button type="button" class="pri" ${open ? `data-do="mission" data-p='{"i":${i}}'` : 'disabled'}>${open ? (star(i) ? 'Play again' : `Begin mission ${i + 1}`) : 'Locked'}</button></div>`;
+      const p = s.querySelector(`.pin[data-i="${i}"]`); if (scroll && p) map.scrollTo({ left: p.offsetLeft - map.clientWidth / 2, behavior: scroll === 2 ? 'smooth' : 'auto' });
+    };
+    s.addEventListener('click', (e) => { const p = e.target.closest('.pin'); if (p) { this.act('tap'); pick(+p.dataset.i, 2); } }); this.ready = () => pick(cur, 1); return s;
+  }
+
+  _duel(d, cross = false) {
+    const L = d.last || {}, o = { gunner: GUNNERS.some((g) => g.id === L.gunner) ? L.gunner : GUNNERS[0].id, skill: clamp(+L.skill || 0, 0, 2), biome: L.biome || 'random' };
+    const s = el(`<main>${this.bar(cross ? 'Crossfire' : 'Duel', 'title', cross ? 'Both guns lock in, then everything flies at once. Shells can meet in the air.' : 'Equal crates, one gun each. Pick who you face.')}
+      <div class="body setup"><div class="lineup" role="radiogroup" aria-label="Opponent" data-seg="gunner">${GUNNERS.map((g) => `<button type="button" role="radio" data-v="${g.id}" aria-checked="${g.id === o.gunner}" aria-label="${esc(g.name)}, ${esc(g.role)}">${portrait(g.id)}<span><b>${esc(g.name)}</b><small>${esc(g.role)}</small></span></button>`).join('')}</div>
+      <p class="about" aria-live="polite"></p><div class="opts"><div class="opt"><h2>Skill</h2>${seg('skill', 'Skill', SKILL.map((k, i) => [i, k[0]]), o.skill)}<p class="hint sk"></p></div><div class="opt rg"><h2>Region</h2>${regions(o.biome)}</div></div></div>
+      <footer class="foot"><button type="button" class="pri go1" data-first>Choose shells</button></footer></main>`);
+    const A = s.querySelector('.about'), K = s.querySelector('.sk'), up = () => { const g = GUNNERS.find((q) => q.id === o.gunner); A.innerHTML = `<b>${esc(g.name)}.</b> ${esc(g.desc)}`; K.textContent = SKILL[o.skill][1]; };
+    this.segs(s, (k, v) => { o[k] = k === 'skill' ? +v : v; up(); }); s.querySelector('.go1').addEventListener('click', () => this.act('start', { mode: cross ? 'crossfire' : 'duel', opts: { ...o } })); up(); return s;
+  }
+  _crossfire(d) { return this._duel(d, true); }
+
+  _gauntlet({ best = 0, run = null }) {
+    return el(`<main>${this.bar('Gauntlet')}<div class="body long"><div class="rec"><output>${best || 0}</output><span>${best === 1 ? 'fight won' : 'fights won'}<br>best run</span></div>
+      <ol class="rules"><li><b>One hull.</b> Damage follows you. You repair 25 after each win.</li><li><b>One prize.</b> Pick from three after every fight.</li><li><b>One twist.</b> From the second fight on, every field has its own rule.</li></ol>
+      ${run ? `<div class="run"><h2>Fight ${run.n} is waiting</h2><div class="hull"><i style="transform:scaleX(${clamp(run.hp / (run.maxHp || 200), 0, 1)})"></i></div><p>${Math.round(run.hp)} of ${run.maxHp || 200} hull${run.perks?.length ? `, ${run.perks.length} ${run.perks.length === 1 ? 'upgrade' : 'upgrades'}` : ''}</p></div>` : ''}</div>
+      <footer class="foot">${run ? `<button type="button" class="sec" data-do="start" data-p='{"mode":"gauntlet","opts":{"resume":false}}'>Start over</button><button type="button" class="pri" data-first data-do="start" data-p='{"mode":"gauntlet","opts":{"resume":true}}'>Resume fight ${run.n}</button>` : `<button type="button" class="pri" data-first data-do="start" data-p='{"mode":"gauntlet","opts":{"resume":false}}'>Start a run</button>`}</footer></main>`);
+  }
+
+  _local({ last = {} }) {
+    const o = { cross: !!last.cross, biome: last.biome || 'random' }, nm = last.names || ['', ''];
+    const s = el(`<main>${this.bar('Two players', 'title', 'One device. Hand it over between shots.')}<div class="body setup"><div class="pair">${['wren', 'corvane'].map((p, i) => `<label>${portrait(p)}<span><small>Player ${NUM[i]}</small><input type="text" maxlength="14" autocomplete="off" spellcheck="false" enterkeyhint="done" placeholder="Player ${NUM[i]}" value="${esc(/^Player (one|two)$/.test(nm[i]) ? '' : nm[i])}"></span></label>`).join('')}</div>
+      <div class="opts"><div class="opt"><h2>Order of fire</h2>${seg('cross', 'Order of fire', [['0', 'Take turns'], ['1', 'Crossfire']], o.cross ? '1' : '0')}<p class="hint oh"></p></div><div class="opt rg"><h2>Region</h2>${regions(o.biome)}</div></div></div><footer class="foot"><button type="button" class="pri go1" data-first>Choose shells</button></footer></main>`);
+    const H = s.querySelector('.oh'), up = () => { H.textContent = o.cross ? 'Aim in secret, then watch both shots fly.' : 'One shot each, back and forth.'; };
+    this.segs(s, (k, v) => { if (k === 'cross') o.cross = v === '1'; else o[k] = v; up(); }); s.querySelector('.go1').addEventListener('click', () => this.act('start', { mode: 'local', opts: { ...o, names: [...s.querySelectorAll('input')].map((n, i) => n.value.trim() || `Player ${NUM[i]}`) } })); up(); return s;
+  }
+
+  _arsenal({ select }) {
+    let id = weapon(select || WEAPONS[0].id).id, fam = weapon(id).family;
+    const s = el(`<main>${this.bar('Arsenal', 'title', '48 shells in 8 families')}<div class="body ars"><div class="fams" role="tablist" aria-label="Families">${FAMILIES.map((f) => `<button type="button" role="tab" data-f="${f.id}" style="--fam:${f.color}">${familyIcon(f.id)}<b>${esc(f.name)}</b></button>`).join('')}</div>
+      <div class="list" role="listbox" aria-label="Shells"></div><section class="spec"><div class="plot"><canvas aria-hidden="true"></canvas></div><div class="st1" aria-live="polite"></div><button type="button" class="pri try">Try it</button></section></div></main>`);
+    const list = s.querySelector('.list'), spec = s.querySelector('.st1'); const D = new Diagram(s.querySelector('canvas'));
+    const one = (w) => { id = w; const q = weapon(w); list.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', b.dataset.id === w)); s.querySelector('.spec').style.cssText = famStyle(w); spec.innerHTML = `<h2>${esc(q.name)}</h2><p class="ds">${esc(q.desc)}</p><p class="wt">${q.weight ? `Draft weight ${pips(q.weight)}` : 'Always in the rack, never runs out'}</p><p class="rx">${esc(REACT[q.family] || REACT[q.family === 'clockwork' ? 'clock' : 'iron'])}</p>`; D.set(w); };
+    const tab = (f, w) => { fam = f; s.querySelectorAll('[role=tab]').forEach((b) => { const on = b.dataset.f === f; b.setAttribute('aria-selected', on); if (on) b.scrollIntoView({ block: 'nearest', inline: 'center' }); }); const ws = WEAPONS.filter((q) => q.family === f); list.innerHTML = ws.map((q) => `<button type="button" role="option" data-id="${q.id}" style="${famStyle(q.id)}">${shellIcon(q.id)}<b>${esc(q.name)}</b>${pips(q.weight)}</button>`).join(''); one(w || ws[0].id); };
+    s.addEventListener('click', (e) => { const f = e.target.closest('[data-f]'), w = e.target.closest('[data-id]'); if (f && f.dataset.f !== fam) { this.act('tap'); tab(f.dataset.f); } else if (w) { this.act('tap'); one(w.dataset.id); } else if (e.target.closest('.try')) this.act('start', { mode: 'range', opts: { weapon: id } }); });
+    this.ready = () => { this.diagram = D; tab(fam, id); }; return s;
+  }
+
+  _settings(d) {
+    const from = d.from === 'pause' ? 'pause' : 'title', v = { quality: 'auto', sfx: 0.8, music: 0.5, shake: true, guide: 'short', ...d };
+    const sl = (k, t) => `<div class="row"><label for="s-${k}">${t}</label><div class="sld"><input id="s-${k}" type="range" min="0" max="100" step="5" value="${Math.round(v[k] * 100)}" style="--v:${v[k]}"><output>${Math.round(v[k] * 100)}</output></div></div>`;
+    const s = el(`<main>${this.bar('Settings', from)}<div class="body rows">${sl('sfx', 'Sound effects')}${sl('music', 'Music')}
+      <div class="row"><span>Aim guide</span>${seg('guide', 'Aim guide', [['off', 'Off'], ['short', 'Short'], ['long', 'Long']], v.guide)}</div><div class="row"><span>Graphics</span>${seg('quality', 'Graphics', [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], v.quality)}</div>
+      <div class="row"><span>Screen shake</span>${seg('shake', 'Screen shake', [['1', 'On'], ['0', 'Off']], v.shake ? '1' : '0')}</div></div></main>`);
+    this.segs(s, (k, x) => this.act('setting', { key: k, value: k === 'shake' ? x === '1' : x }));
+    s.addEventListener('input', (e) => { const i = e.target; if (i.type !== 'range') return; i.style.setProperty('--v', i.value / 100); i.nextElementSibling.textContent = i.value; this.act('setting', { key: i.id.slice(2), value: i.value / 100 }); }); return s;
+  }
+
+  _draft({ title = 'Choose your crate', who: foe = '', hands = [] }) {
+    let k = 0; const note = `Every crate weighs the same.${hands.length > 2 && foe && foe !== 'everyone' ? ` ${esc(foe)} gets one you leave behind.` : ''}`;
+    const s = el(`<main>${this.bar(title, this.from, note)}<div class="body crates n${hands.length}" role="radiogroup" aria-label="Crates" data-seg="crate">${hands.map((h, i) => { const sum = h.reduce((a, l) => a + (weapon(l.id).weight || 0) * (l.n || 1), 0); return `<button type="button" role="radio" data-v="${i}" ${i ? '' : 'data-first'} aria-checked="${!i}" class="crate"><span class="ch1"><b>Crate ${NUM[i] || i + 1}</b><small>${h.length} shells, weight ${sum}</small></span><span class="cl">${h.map((l) => { const w = weapon(l.id); return `<span class="ln" style="${famStyle(l.id)}">${shellIcon(l.id)}<span><b>${esc(w.name)}${l.n > 1 ? ` x${l.n}` : ''}</b><small>${esc(w.desc)}</small></span></span>`; }).join('')}</span></button>`; }).join('')}</div>
+      <footer class="foot"><button type="button" class="pri go1"></button></footer></main>`);
+    const g = s.querySelector('.go1'), up = () => { g.textContent = `Take crate ${NUM[k] || k + 1}`; }; this.segs(s, (_, v) => { k = +v; up(); }); g.addEventListener('click', () => this.act('pick', { id: k })); up(); return s;
+  }
+
+  _reward({ n = 2, hp = 200, maxHp = 200, options = [] }) {
+    const I = { plate: 'heart', weld: 'wrench', shield: 'shield', tank: 'fuel', scav: 'tray', calib: 'arrow' };
+    return el(`<main><header class="bar plain"><h1>Fight ${Math.max(1, n - 1)} won</h1><p>Take one thing with you to fight ${n}.</p></header><div class="hull big" role="img" aria-label="Hull ${Math.round(hp)} of ${maxHp}"><i style="transform:scaleX(${clamp(hp / maxHp, 0, 1)})"></i><span>${Math.round(hp)} of ${maxHp} hull</span></div>
+      <div class="body prizes">${options.map((o, i) => `<button type="button" class="prize" ${i ? '' : 'data-first'} data-do="pick" data-p='{"id":${i}}'><span class="pi">${o.kind === 'crate' ? ico('tray') : o.kind === 'shell' ? shellIcon(o.id) : ico(I[o.id] || 'star')}</span><span class="px"><b>${esc(o.name || 'Prize')}</b><small>${esc(o.desc || '')}</small>${o.items ? `<span class="pit">${o.items.map((l) => `<span style="${famStyle(l.id)}">${shellIcon(l.id)}${esc(weapon(l.id).name)}${l.n > 1 ? ` x${l.n}` : ''}</span>`).join('')}</span>` : ''}</span><span class="pg1">${ico('right')}</span></button>`).join('')}</div></main>`);
+  }
+
+  _pass({ name = 'the other player', color = '#d9ab62', text = '' }) {
+    return el(`<main style="--tc:${esc(color)}"><div class="pz"><p>${esc(text || 'Shot locked in.')}</p><h1>Pass to ${esc(name)}</h1><button type="button" class="pri" data-first data-do="ready">I am ${esc(name)}</button></div></main>`);
+  }
+
+  _pause({ objective = '', mode = '' }) {
+    const keys = [['Left, Right', 'angle'], ['Up, Down', 'power'], ['A, D', 'move'], ['Q, E', 'shell'], ['Space', 'fire'], ['F', 'faster']];
+    return el(`<main role="dialog" aria-modal="true" aria-label="Paused"><div class="pz"><h1>Paused</h1>${objective ? `<p>${esc(objective)}</p>` : ''}<div class="stack"><button type="button" class="pri" data-first data-do="resume">Resume</button>${mode === 'gauntlet' ? '' : '<button type="button" class="sec" data-do="retry">Restart fight</button>'}<button type="button" class="sec" data-nav="settings">Settings</button><button type="button" class="sec" data-do="quit">Leave fight</button></div>
+      <dl class="keys">${keys.map(([k, t]) => `<div><dt>${k}</dt><dd>${t}</dd></div>`).join('')}</dl></div></main>`);
+  }
+
+  _result({ title, won = false, draw = false, mode = '', stars: st, stats = [], text = '', canRetry = true, next = null }) {
+    const foe = stats.some((q) => q.foe != null);
+    return el(`<main class="${won ? 'won' : draw ? 'draw' : 'lost'}"><div class="rz">${st != null && (won || st) ? stars(st) : ''}<h1>${esc(title || (won ? 'Field is yours' : draw ? 'Nobody left standing' : 'Crawler lost'))}</h1>${text ? `<p class="tx1">${esc(text)}</p>` : ''}
+      ${stats.length ? `<table>${foe ? `<thead><tr><td></td><th scope="col">${mode === 'local' ? 'First' : 'You'}</th><th scope="col">${mode === 'local' ? 'Second' : 'Them'}</th></tr></thead>` : ''}<tbody>${stats.map((q) => `<tr><th scope="row">${esc(q.label)}</th><td>${esc(q.value)}</td>${foe ? `<td>${q.foe != null ? esc(q.foe) : ''}</td>` : ''}</tr>`).join('')}</tbody></table>` : ''}
+      <div class="acts">${next ? `<button type="button" class="pri" data-first data-do="next">${esc(typeof next === 'string' ? next : 'Continue')}</button>` : ''}${canRetry ? `<button type="button" class="${next ? 'sec' : 'pri'}" ${next ? '' : 'data-first'} data-do="retry">${won ? 'Play again' : 'Try again'}</button>` : ''}<button type="button" class="sec" data-do="quit">${mode === 'campaign' ? 'Back to the map' : 'Main menu'}</button></div></div></main>`);
+  }
+
+  // Arrow keys move focus to the nearest control; Escape goes back. Battle keys belong to the controller.
+  key(e) {
+    const k = e.key; if (k === 'Tab' || k.startsWith('Arrow') || k === 'Enter' || k === ' ') this.keyed = true; if (this.scene.active) return;
+    if (this.name === 'battle') { if (k === 'Escape' && this.hudv.trayOpen) { this.hudv.openTray(false); e.stopImmediatePropagation(); e.preventDefault(); } return; }
+    if (k === 'Escape' && this.name !== 'pause') { const b = this.layer.querySelector('.back'); if (b) { e.stopImmediatePropagation(); e.preventDefault(); b.click(); } return; }
+    if (!k.startsWith('Arrow')) return; const a = document.activeElement; if (a?.matches?.('input[type=text]') && (k === 'ArrowLeft' || k === 'ArrowRight')) return; if (a?.matches?.('input[type=range]') && (k === 'ArrowLeft' || k === 'ArrowRight')) return;
+    const all = [...this.layer.querySelectorAll('button:not([disabled]),input')].filter((q) => q.offsetParent); if (!all.length) return; e.preventDefault(); if (!all.includes(a)) { (this.layer.querySelector('[data-first]') || all[0]).focus(); return; }
+    const c = (q) => { const r = q.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, [x, y] = c(a), h = k === 'ArrowLeft' || k === 'ArrowRight', d = k === 'ArrowRight' || k === 'ArrowDown' ? 1 : -1; let best = null, bs = 1e9;
+    for (const q of all) { if (q === a) continue; const [u, v] = c(q), m = (h ? u - x : v - y) * d, o = Math.abs(h ? v - y : u - x); if (m < 6) continue; const sc = m + o * 2.4; if (sc < bs) { bs = sc; best = q; } } if (best) { best.focus(); best.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  }
+}
+
