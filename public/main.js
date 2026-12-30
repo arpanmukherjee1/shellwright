@@ -187,7 +187,7 @@ function emit(e) {
   const w = match ? match.world : menuWorld; view.event(e.t === 'shake' && !save.set.shake ? { ...e, mag: 0 } : e, w); ui.event(e, w, (x, y) => view.toScreen(x, y)); audio.event(e, w); if (!match) return;
   if (e.t === 'hit') { if (track && match.tank(e.tank).team !== match.tank(track.tank).team) track.hit = true; if (e.tank === 0) buzz(Math.min(90, 25 + e.dmg)); } else if (e.t === 'fire' && e.tank === 0) buzz(18);
   if (e.t === 'turn') { guideDirty = true; ff = false; const h = human(); if (h) { game.lastMe = h.id; if (!game.hold) myTurn(); } else if (!game.hold) { battleCam(); if (!calm && !match.cross && game.mode !== 'range') play([[350, () => { if (match.phase === 'aim' && !human()) view.setCamera('gun', { id: match.cur, wide: .6 }); }]]); } }
-  else if (e.t === 'death' && match.alive(match.tank(e.tank).team).length === 0 && !game.scene && !calm) { slow = 1.5; view.setCamera('gun', { id: e.tank }); } else if (e.t === 'terrain') guideDirty = true;
+  else if (e.t === 'death' && match.alive(match.tank(e.tank).team).length === 0 && !game.scene && !calm) { slow = 1.5; const q = view.toScreen(e.x, e.y + 1.5), seen = q.x > 40 && q.x < innerWidth - 40 && q.y > 50 && q.y < innerHeight - 40; view.setCamera('gun', { id: e.tank, cut: !seen }); } else if (e.t === 'terrain') guideDirty = true;
   else if (e.t === 'hit' && match.tank(e.tank).team !== 0 && e.by === 0) game.biggest = Math.max(game.biggest, e.dmg); else if (e.t === 'combo') game.combos++;
 }
 const buzz = ms => { if (touchy && save.set.shake) try { navigator.vibrate?.(ms); } catch { /* not allowed yet */ } };
