@@ -18,8 +18,8 @@ const KIND = {
 const LOOK = { shell: ['#6a6058', 0], dart: ['#8a8078', 0], drill: ['#7a5a40', 0], bomblet: ['#6a6058', 0], fire: ['#ff7a20', 1], oil: ['#0a0908', 0], ice: ['#cfe8f8', 0], snow: ['#f2f8ff', 0], volt: ['#6fa8ff', 0], water: ['#a8c8d0', 0], rock: ['#7a6a58', 0], dirt: ['#6b4f38', 0], orb: ['#9a5cff', 0], clock: ['#b98a45', 0] };
 
 export class Effects {
-  constructor(view) { this.v = view; this.columns = []; this.flashes = [{ t: 0, d: 1, a: 0 }, { t: 0, d: 1, a: 0 }]; this.fi = 0; this.trail = new Map(); this.hot = []; this.hi = 0; this.acc = { f: 0, p: 0, s: 0, g: 0 }; for (const l in LOOK) LOOK[l][2] ||= C(LOOK[l][0]); this.shock = [{ a: 0 }, { a: 0 }]; this.si = 0; this.vis = 1; }
-  load(b) { this.b = b; this.dust = C(b.dust); this.soil = C(b.soil); this.columns.length = 0; this.trail.clear(); this.hot = [0, 1, 2, 3].map(() => ({ x: 0, y: 0, r: 1, h: 0 })); this.flashes.forEach(f => f.a = 0); this.shock.forEach(s => s.a = 0); }
+  constructor(view) { this.v = view; this.columns = []; this.flashes = [{ t: 0, d: 1, a: 0 }, { t: 0, d: 1, a: 0 }]; this.fi = 0; this.hot = []; this.hi = 0; this.acc = { f: 0, p: 0, s: 0, g: 0 }; for (const l in LOOK) LOOK[l][2] ||= C(LOOK[l][0]); this.shock = [{ a: 0 }, { a: 0 }]; this.si = 0; this.vis = 1; }
+  load(b) { this.b = b; this.dust = C(b.dust); this.soil = C(b.soil); this.columns.length = 0; this.hot = [0, 1, 2, 3].map(() => ({ x: 0, y: 0, r: 1, h: 0 })); this.flashes.forEach(f => f.a = 0); this.shock.forEach(s => s.a = 0); }
   n(x) { const v = x * this.v.pt.density; return Math.floor(v) + (R() < v % 1 ? 1 : 0); }
   flash(x, y, z, r, col, power, dur) { const i = this.fi = (this.fi + 1) % 2, f = this.flashes[i]; f.t = 0; f.d = dur; f.a = power; f.c = col; U.uFlash.value[i].set(x, y, z, r); }
   warp(x, y, power, speed) { const s = this.shock[this.si = (this.si + 1) % 2]; s.x = x; s.y = y; s.a = power; s.t = 0; s.v = speed; }
@@ -87,19 +87,8 @@ export class Effects {
           else if (t.hp < t.maxHp * .35) for (let i = this.n(4.5 * st); i-- > 0;) p.emit(SMOKE, x - 1.2 * s * tv.face, y + 1.7 * s, .3, rr(-.2, .2), 1.6, 0, rr(1.5, 3), .3 * s, 1.3 * s, .07, .065, .06, .5, -1.1, .7);
           if (S.wet) for (let i = this.n(9 * st); i-- > 0;) p.emit(DROP, x + rr(-2.2, 2.2) * s, y + rr(1, 1.9) * s, 1.5 * s, 0, 0, .2, .7, .03 * this.v.fxs, .03, .8, .95, 1, .8, 9, .2);
           if (S.chill) for (let i = this.n(5 * st); i-- > 0;) p.emit(SMOKE, x + rr(-2, 2) * s, y + rr(.4, 1.6) * s, rr(.4, 1.6), rr(-.3, .3), -.3, .3, rr(1.4, 2.6), .4 * s, 1.2 * s, .75, .87, .97, .26, .3, 1); } } }
-    // shells: distance-based trails
-    for (const o of world.shots) { let q = this.trail.get(o.id); if (!q) { q = { x: o.x, y: o.y, f: 0 }; this.trail.set(o.id, q); } q.f = 0; const L = LOOK[o.look] || LOOK.shell, dx = o.x - q.x, dy = o.y - q.y, d = Math.hypot(dx, dy), step = 1.15 / Math.min(1.4, p.density + .3) * Math.max(1, this.v.fxs * .6), sz = .5 * Math.min(2, Math.max(.6, o.size || 1)) * this.v.fxs * .8; if (d < step) continue; if (d > 60) { q.x = o.x; q.y = o.y; continue; }
-      const n = Math.min(14, Math.floor(d / step)); for (let i = 1; i <= n; i++) { const t = i / n, x = q.x + dx * t, y = q.y + dy * t, c = L[2];
-        switch (o.look) {
-          case 'fire': p.emit(FLAME, x, y, 0, rr(-.6, .6), rr(-.3, .9), 0, rr(.3, .7), sz * .9, sz * 1.5, 1, 1, 1, 1, -1, 1.5, 1.15); if (i % 2) p.emit(SMOKE, x, y, 0, 0, .4, 0, rr(.9, 1.8), sz * .5, sz * 2, .04, .035, .03, .5, -.8, 1); break;
-          case 'volt': p.emit(SPARK, x, y, 0, rr(-3, 3), rr(-3, 3), rr(-2, 2), rr(.15, .4), .05 * this.v.fxs, .02, 3, 6, 13, 1.4, 0, 1); p.emit(GLOW, x, y, 0, 0, 0, 0, .25, sz * 1.3, sz * .8, .5, 1, 2.4, 1, 0, 0); break;
-          case 'orb': p.emit(GLOW, x, y, 0, 0, 0, 0, .5, sz * 1.5, sz * .6, 1.1, .5, 2.6, 1, 0, 0); break;
-          case 'ice': case 'snow': p.emit(SMOKE, x, y, 0, 0, -.2, 0, rr(.6, 1.4), sz * .4, sz * 1.5, .8, .9, 1, .32, .2, 1); if (R() < .5) p.emit(DROP, x, y, 0, rr(-1, 1), rr(-1, 1), 0, .7, .035 * this.v.fxs, .03, 1.5, 1.9, 2.3, .8, 6, .3); break;
-          case 'water': case 'oil': p.emit(DROP, x, y, 0, rr(-1, 1), rr(-1, 1), 0, .8, sz * .2, sz * .14, c[0], c[1], c[2], .9, 8, .2); p.emit(DIRT, x, y, 0, 0, 0, 0, .5, sz * .3, sz * .7, c[0], c[1], c[2], .4, 5, .5); break;
-          case 'rock': case 'dirt': p.emit(DIRT, x, y, 0, rr(-.5, .5), rr(-.5, .5), 0, rr(.5, 1.1), sz * .3, sz * 1.1, c[0], c[1], c[2], .4, 2, 1); break;
-          default: p.emit(SMOKE, x, y, 0, rr(-.2, .2), rr(-.1, .3), 0, rr(.8, 2.1), sz * .28, sz * rr(1, 1.5), .5, .48, .46, .36, -.15, 1); if (i === n) p.emit(GLOW, x, y, 0, 0, 0, 0, .1, sz * 1.5, sz, 3, 1.5, .5, 1, 0, 0); } }
-      q.x = o.x; q.y = o.y; }
-    for (const [id, q] of this.trail) if (++q.f > 3) this.trail.delete(id);
+    // shells: the ribbon does the work (trails.js); liquids and ice also shed a few drops
+    A.f += dt; if (A.f > .07) { A.f = 0; for (const o of world.shots) { const L = o.look; if (L !== 'oil' && L !== 'water' && L !== 'ice') continue; const c = L === 'ice' ? [1.3, 1.7, 2.1] : LOOK[L][2]; p.emit(DROP, o.x, o.y, 0, o.vx * .25 + rr(-1, 1), o.vy * .25 + rr(-1, 1), 0, .7, .04 * this.v.fxs, .03, c[0], c[1], c[2], .8, 8, .3); } }
     // props
     A.g += dt; if (A.g > .12) { A.g = 0; for (const o of world.props) if (o.type === 'tesla' && R() < .35) { const a = R() * PI * 2; this.v.fx.bolt(o.x, o.y + 3.4 * this.v.objScale, o.x + Math.cos(a) * 1.6, o.y + (3.2 + Math.sin(a) * 1.2) * this.v.objScale, .16, .22); } }
     if (this.b.weather === 'rain') { this.lt = (this.lt ?? 4) - dt; if (this.lt < 0) { this.lt = rr(7, 18); this.sf = 1; } }

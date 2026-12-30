@@ -7,14 +7,17 @@ DATA PER SCREEN (every field optional)
   gauntlet  {best, run:{n,hp,maxHp,perks:[perkId]}|null}
   local     {last:{names:[a,b],cross,biome}}
   arsenal   {select:weaponId}
-  settings  {quality:'auto'|'low'|'medium'|'high', sfx:0..1, music:0..1, shake:bool, guide:'off'|'short'|'long', from:'title'|'pause'}
+  settings  {fullscreen:bool (row shown on touch devices only), quality:'auto'|'low'|'medium'|'high', sfx:0..1, music:0..1, shake:bool, guide:'off'|'short'|'long', from:'title'|'pause'}
   draft     {title, who, hands:[[{id,n}],...]}  -> pick{id:index}
   reward    {n, hp, maxHp, options:[{kind:'perk',id,name,desc}|{kind:'crate',name,desc,items:[{id,n}]}]} -> pick{id:index}
   pass      {name, color, text}                 -> ready
   pause     {objective, mode}                   -> resume | retry | nav{to:'settings'} | quit
   result    {title, won, draw, mode, stars:0..3, stats:[{label,value,foe}], text, canRetry, next:label|null} -> next | retry | quit
   battle    {}  shows the HUD on the first hud(state) after it
-HUD STATE  as in docs/04-TECH-SPEC.md, plus optional ff, mode ('local' names the banner), timer (seconds left).
+HUD STATE  as in docs/04-TECH-SPEC.md, plus optional ff, mode ('local' names the banner), timer (seconds left),
+      next (true while a shell flies or the enemy aims: the rack stays up as "Next shell" and act('weapon',{id}) works), dragging (controls fade, big readout).
+      phase: intro (hull bars and versus card only) | aim | flight | enemy | over (hull bars only).
+ALSO  versus({name,title,style,color,objective,twist}, ms) enemy card, never blocks input · aimHint(bool) gesture drawing, also leaves by itself when aiming ends.
 
 ACTS  start{mode,opts}: duel/crossfire {gunner,skill:0..2,biome:id|'random'} · gauntlet {resume} · local {names,cross,biome} · range {weapon}
       mission{i} (0-based) nudge move weapon fire ff pause resume quit retry next pick ready setting, and nav{to} for menu moves.
@@ -51,14 +54,28 @@ export class UI {
   }
   act(n, p = {}) { return this.raw(n, p); }
   nav(to) { const s = this.stamp; this.act('nav', { to }); if (this.stamp === s) this.screen(to, this.cache[to] || {}); }
-  hud(state) { if (this.name !== 'battle' || this.scene.active) return; if (this.wait) { this.wait = false; this.hudv.show(true); } this.hudv.update(state); }
+  hud(state) { if (this.name !== 'battle' || this.scene.active) return; if (this.wait) { this.wait = false; this.hudv.show(true); } if (this.vs && this.ph === 'intro' && state.phase !== 'intro') this.vsCut(); this.ph = state.phase; this.hudv.update(state); if (this.ah && state.phase !== 'aim') this.aimHint(false); }
   event(e, world, toScreen) { if (e && this.name === 'battle' && !this.scene.active) this.hudv.event(e, world, toScreen); }
   story(scene, onDone) { this.hudv.show(false); this.hudv.clearFloats(); this.wait = true; this.toasts.textContent = ''; this.scene.play(scene, onDone); }
   toast(text) {
-    if (!text) return; const t = el(`<p>${esc(text)}</p>`); while (this.toasts.children.length > 1) this.toasts.firstChild.remove(); this.toasts.append(t); setTimeout(() => t.classList.add('bye'), 2200 + String(text).length * 45); setTimeout(() => t.remove(), 2700 + String(text).length * 45);
+    if (!text) return; if (/^\d+ m (short|long)$/.test(text) && this.name === 'battle') return this.hudv.range(text); const t = el(`<p>${esc(text)}</p>`); while (this.toasts.children.length > 1) this.toasts.firstChild.remove(); this.toasts.append(t); setTimeout(() => t.classList.add('bye'), 2200 + String(text).length * 45); setTimeout(() => t.remove(), 2700 + String(text).length * 45);
+  }
+
+  /** Enemy introduction at the edge of the field. Never blocks input, leaves after ms. */
+  versus(v, ms = 1700) {
+    this.vs?.remove(); this.root.classList.remove('vsing'); this.vs = null; if (!v) return; const tw = typeof v.twist === 'string' ? { name: v.twist } : v.twist;
+    const e = this.vs = el(`<aside class="vs" role="status" style="--tc:${esc(v.color || '#d0a45e')}">${portrait(v.style || v.name)}<div><b>${esc(v.name || 'Enemy')}</b>${v.title ? `<i>${esc(v.title)}</i>` : ''}${v.objective ? `<p>${esc(v.objective)}</p>` : ''}${tw?.name ? `<p class="vt">${esc(tw.name)}</p>` : ''}</div></aside>`);
+    this.root.append(e); this.root.classList.add('vsing'); const end = () => { if (this.vs === e) { this.vs = null; this.root.classList.remove('vsing'); } e.remove(); }; let left = Math.max(400, ms - 300), last = 0; const full = left; this.vsCut = () => { left = Math.min(left, 900 - (full - left)); };  // counts drawn time, so a stall while the scene compiles does not eat the card
+    const step = (t) => { if (this.vs !== e) return; if (last) left -= Math.min(50, t - last); last = t; if (left > 0) return requestAnimationFrame(step); e.classList.add('bye'); this.root.classList.remove('vsing'); setTimeout(end, 320); }; requestAnimationFrame(step);
+  }
+  /** Gesture hint for touch aiming: up raises the arc, sideways adds power. */
+  aimHint(show) {
+    if (!show) { const h = this.ah; this.ah = null; if (h) { h.classList.add('bye'); setTimeout(() => h.remove(), 300); } return; } if (this.ah) return;
+    this.ah = el(`<div class="ah" role="img" aria-label="Drag anywhere to aim. Up raises the arc, sideways adds power."><svg viewBox="0 0 320 170" aria-hidden="true"><path class="gr" d="M8 142H312"/><g class="gn"><path d="M22 142h30l5-8H17zM28 132h18l-4-8H32zM38 125l11-14 4 3-10 13z"/></g><g class="arc"><path d="M52 111Q112 34 172 142"/></g><path class="ax" d="M206 118V54M200 62l6-9 6 9M206 118h76M274 112l9 6-9 6"/><g class="th"><circle class="ri" cx="206" cy="118" r="17"/><path d="M197 119c-1-11 3-18 9-18s10 7 9 18c0 7 7 13 9 23 1 8 1 16 1 26h-37c0-8-2-13-1-23 1-10 9-18 10-26z"/><path class="na" d="M201 113c0-6 2-9 5-9s5 3 5 9c-3 3-7 3-10 0z"/></g></svg><p><span>Up raises the arc</span><span>Sideways adds power</span></p></div>`); this.root.append(this.ah);
   }
 
   screen(name, data = {}) {
+    if (name !== 'pause' && name !== 'battle') { this.versus(null); this.aimHint(false); }
     data = data || {}; this.stamp++; const was = this.name; if (name === 'draft' && was !== 'draft') this.from = ['duel', 'crossfire', 'gauntlet', 'local'].includes(was) ? was : 'title'; this.name = name; this.cache[name] = data; this.diagram?.stop(); this.diagram = null; this.root.dataset.screen = name;
     if (name === 'battle') { this.layer.textContent = ''; this.layer.className = 'layer'; if (was !== 'pause' && was !== 'pass' && was !== 'settings') { this.hudv.reset(); this.wait = true; this.hudv.show(false); } else if (!this.wait) this.hudv.show(true); document.activeElement?.blur?.(); return; }
     const over = name === 'pause'; this.hudv.show(false); if (!over && name !== 'settings' && name !== 'pass') { this.scene.close(); this.hudv.clearFloats(); } this.hudv.n.ban.classList.remove('go');
@@ -140,8 +157,8 @@ export class UI {
     const sl = (k, t) => `<div class="row"><label for="s-${k}">${t}</label><div class="sld"><input id="s-${k}" type="range" min="0" max="100" step="5" value="${Math.round(v[k] * 100)}" style="--v:${v[k]}"><output>${Math.round(v[k] * 100)}</output></div></div>`;
     const s = el(`<main>${this.bar('Settings', from)}<div class="body rows">${sl('sfx', 'Sound effects')}${sl('music', 'Music')}
       <div class="row"><span>Aim guide</span>${seg('guide', 'Aim guide', [['off', 'Off'], ['short', 'Short'], ['long', 'Long']], v.guide)}</div><div class="row"><span>Graphics</span>${seg('quality', 'Graphics', [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], v.quality)}</div>
-      <div class="row"><span>Screen shake</span>${seg('shake', 'Screen shake', [['1', 'On'], ['0', 'Off']], v.shake ? '1' : '0')}</div></div></main>`);
-    this.segs(s, (k, x) => this.act('setting', { key: k, value: k === 'shake' ? x === '1' : x }));
+      <div class="row"><span>Screen shake</span>${seg('shake', 'Screen shake', [['1', 'On'], ['0', 'Off']], v.shake ? '1' : '0')}</div>${matchMedia('(any-pointer: coarse)').matches ? `<div class="row"><span>Full screen on phones</span>${seg('fullscreen', 'Full screen on phones', [['1', 'On'], ['0', 'Off']], v.fullscreen ? '1' : '0')}</div>` : ''}</div></main>`);
+    this.segs(s, (k, x) => this.act('setting', { key: k, value: k === 'shake' || k === 'fullscreen' ? x === '1' : x }));
     s.addEventListener('input', (e) => { const i = e.target; if (i.type !== 'range') return; i.style.setProperty('--v', i.value / 100); i.nextElementSibling.textContent = i.value; this.act('setting', { key: i.id.slice(2), value: i.value / 100 }); }); return s;
   }
 
