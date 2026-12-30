@@ -109,7 +109,7 @@ const acts = {
   fire: () => fire(), ff: ({ on }) => { ff = on ?? !ff; }, pause: () => { if (match && !overAt && !game.scene) { paused = true; show('pause', menus.pause()); audio.motor(false); } }, resume: () => { paused = false; show('battle'); },
   quit: () => toMenu(game?.mode === 'campaign' ? 'campaign' : 'title'), retry: () => again(), next: () => { if (game.mode === 'campaign') { if (game.i < 11) mission(game.i + 1); else toMenu('title'); } else again(); },
   pick: ({ id }) => { const f = pending; pending = null; f?.(+id); }, ready: () => { game.pass = false; show('battle'); battleCam(); },
-  setting: ({ key, value }) => { save.set[key] = value; store(); if (key === 'quality') view.setQuality(value); if (key === 'sfx' || key === 'music') audio.setVolume({ sfx: save.set.sfx, music: save.set.music }); guideDirty = true; },
+  setting: ({ key, value }) => { save.set[key] = value; store(); if (key === 'quality') view.setQuality(value); if (key === 'shake') view.shakeScale = value ? 1 : 0; if (key === 'sfx' || key === 'music') audio.setVolume({ sfx: save.set.sfx, music: save.set.music }); guideDirty = true; },
 };
 const act = (n, p = {}) => { audio.unlock(); if (!['aim', 'nudge', 'move', 'weapon', 'fire', 'setting', 'ff'].includes(n)) audio.ui('tap'); acts[n]?.(p); };
 const side = t => { const o = match.world.tanks.filter(q => q.team !== t.team && !q.dead)[0]; return o ? (o.x > t.x ? 1 : -1) : (t.x < 120 ? 1 : -1); }; // which way "angle 0" faces
@@ -180,7 +180,7 @@ function hud() {
 }
 
 try {
-  view = new View(canvas, { quality: save.set.quality }); audio = new AudioEngine(); audio.setVolume({ sfx: save.set.sfx, music: save.set.music }); ui = new UI($('ui'), act);
+  view = new View(canvas, { quality: save.set.quality }); view.shakeScale = save.set.shake ? 1 : 0; audio = new AudioEngine(); audio.setVolume({ sfx: save.set.sfx, music: save.set.music }); ui = new UI($('ui'), act);
   addEventListener('resize', () => view.resize()); toMenu(); requestAnimationFrame(frame); requestAnimationFrame(() => setTimeout(() => { $('boot').style.opacity = 0; setTimeout(() => $('boot').remove(), 700); }, 120));
   window.__game = { get match() { return match; }, get game() { return game; }, get screen() { return screen; }, view, act, WEAPONS, save }; // for tests
 } catch (e) { console.error(e); $('bootmsg').textContent = 'This device could not start WebGL 2. Try an up to date Chrome, Safari or Firefox.'; }

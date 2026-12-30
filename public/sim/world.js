@@ -115,7 +115,7 @@ export class World {
       if (t.id !== own) stolen += got * (e.steal || 0);
       const p = (e.push || e.r * .35) * k; t.vx += (dx === 0 ? 0 : Math.sign(dx)) * p; if (e.push > 12) { t.vy = e.push * .45 * k; t.y += .05; t.fallFrom = t.y; }
     }
-    if (stolen && from && !from.dead) { const a = Math.min(stolen, from.maxHp - from.hp); from.hp += a; this.emit({ t: 'heal', tank: own, amount: Math.round(a) }); }
+    if (stolen && from && !from.dead) { const a = Math.round(Math.min(stolen, from.maxHp - from.hp)); from.hp += a; if (a) this.emit({ t: 'heal', tank: own, amount: a }); }
     if (e.kind === 'fire' || e.kind === 'old') this.ignite(x, e.r, own);
     if (e.kind === 'water' || e.kind === 'frost') this.quench(x, e.r);
   }
