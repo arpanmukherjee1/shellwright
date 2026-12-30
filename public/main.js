@@ -46,8 +46,10 @@ function begin(g, cfg) {
   match = new Match(copy); menuWorld = null; lastPhase = 'aim'; slow = 0; beat = null; drag = null; full(); view.load(match.world); view.setGhost(null); audio.music(g.tense ? 'tense' : 'battle', cfg.biome); show('battle'); intro(g); guideDirty = true;
   if (!g.scene && !g.tutorial && innerHeight > innerWidth && !save.tipped) { save.tipped = 1; store(); setTimeout(() => ui.toast('Pinch to zoom, or turn your phone sideways for a wider view.'), 1500); }
 }
-// A short scene on a clock: [[delay ms, fn], ...]. The next one, a tap, or leaving the fight ends it.
-function play(steps) { const b = beat = { gone: false, steps }; let t = 0; for (const [d, f] of steps) { t += d; setTimeout(() => { if (beat === b && match && !paused) f(); }, t); } }
+// A short scene timed in drawn frames, so slow loading or a pause never eats it: [[delay ms after the previous step, fn], ...].
+// Starting another scene, a tap, or leaving the fight ends it.
+function play(steps) { let t = 0; beat = { t: 0, steps: steps.map(([d, f]) => [t += d, f]) }; }
+function runBeat(dt) { const b = beat; if (!b) return; b.t += dt * 1000; while (beat === b && b.steps.length && b.steps[0][0] <= b.t) b.steps.shift()[1](); if (beat === b && !b.steps.length) beat = null; }
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 function intro(g) {
   battleCam(); if (g.scene || g.mode === 'range') return; const f = match.players.find(p => p.team !== match.players[0].team), G = f.ai?.profile;
@@ -203,6 +205,7 @@ function tick() {
 }
 function frame(now) {
   requestAnimationFrame(frame); const dt = Math.min(.05, prev ? (now - prev) / 1000 : STEP); prev = now;
+  if (match && !paused && screen === 'battle') runBeat(dt);
   if (match && !paused && !game.scene && !game.hold) {
     if (slow > 0) slow -= dt; acc += dt * (slow > 0 ? .33 : ff && match.phase !== 'aim' ? 3 : 1); let n = 0; while (acc >= STEP && n++ < 9) { tick(); acc -= STEP; } if (n >= 9) acc = 0; match.world.alpha = acc / STEP;
     if (match.phase === 'over' && !overAt) { overAt = now + (calm ? 2200 : 3400); } else if (overAt > 0 && now > overAt && screen === 'battle') { overAt = Infinity; const c = game; finish(); void c; }
