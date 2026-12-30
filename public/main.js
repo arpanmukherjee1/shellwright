@@ -216,7 +216,7 @@ function frame(now) {
 const H = {};
 function hud() {
   const id = meId(), t = match.tank(id), p = match.player(id), h = human(), a = t.aim * 180 / Math.PI;
-  H.phase = match.phase === 'over' ? 'over' : match.phase !== 'aim' ? 'flight' : h ? 'aim' : 'enemy'; H.turn = match.cur; H.round = match.round; H.wind = match.world.wind; H.angle = side(t) > 0 ? a : 180 - a; H.power = t.power; H.fuel = t.fuel; H.maxFuel = t.maxFuel; H.tanks = match.world.tanks; H.me = id; H.weapon = { id: p.weapon }; H.loadout = p.loadout; H.crossfire = match.cross; H.locked = p.locked; H.objective = game.objective; H.canFire = !!h && match.count(id, p.weapon) > 0; H.ff = ff; H.next = canNext(); H.dragging = !!drag?.on; H.twist = game.twist || null; H.mode = game.mode; H.tide = match.world.tide; return H;
+  H.phase = game.hold ? 'intro' : match.phase === 'over' ? 'over' : match.phase !== 'aim' ? 'flight' : h ? 'aim' : 'enemy'; H.turn = match.cur; H.round = match.round; H.wind = match.world.wind; H.angle = side(t) > 0 ? a : 180 - a; H.power = t.power; H.fuel = t.fuel; H.maxFuel = t.maxFuel; H.tanks = match.world.tanks; H.me = id; H.weapon = { id: p.weapon }; H.loadout = p.loadout; H.crossfire = match.cross; H.locked = p.locked; H.objective = game.objective; H.canFire = !!h && match.count(id, p.weapon) > 0; H.ff = ff; H.next = canNext(); H.dragging = !!drag?.on; H.twist = game.twist || null; H.mode = game.mode; H.tide = match.world.tide; return H;
 }
 
 try {

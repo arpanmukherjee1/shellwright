@@ -5,7 +5,7 @@ export const BIOMES = [
   { id: 'caul', name: 'Cauldera', desc: 'A volcanic bowl at night.' },
 ];
 export const GUNNERS = [
-  { id: 'pip', name: 'Pip', style: 'pip', color: '#d9b25a', title: 'Recruit', desc: 'Plain shells and honest nerves. Slow to correct.', learn: .42, err: 1.35, likes: { iron: 1.25 }, roam: .25 },
+  { id: 'pip', name: 'Pip', style: 'pip', color: '#4fa79b', title: 'Recruit', desc: 'Plain shells and honest nerves. Slow to correct.', learn: .42, err: 1.35, likes: { iron: 1.25 }, roam: .25 },
   { id: 'brasso', name: 'Brasso', style: 'brasso', color: '#c8502c', title: 'Arsonist', desc: 'Oil first, fire second. Likes to get close.', learn: .55, err: 1, likes: { fire: 1.5, scatter: 1.1 }, roam: .5, approach: 1 },
   { id: 'moss', name: 'Moss', style: 'moss', color: '#6f7f4a', title: 'Sapper', desc: 'Digs in, buries you, waits.', learn: .6, err: .95, likes: { earth: 1.5, clock: 1.2 }, roam: .1, dig: 1 },
   { id: 'vesper', name: 'Vesper', style: 'vesper', color: '#8a6fb3', title: 'Trickster', desc: 'Bends shells, swaps places, leaves surprises.', learn: .62, err: .9, likes: { gravity: 1.5, clock: 1.4, frost: 1.1 }, roam: .55 },
