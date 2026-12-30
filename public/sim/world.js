@@ -238,11 +238,11 @@ export class World {
   // ---- between turns: burning ground, devices, water, statuses ----
   tick() {
     this.hot = 0;
-    for (const p of this.patches) if (p.type === 'fire') for (const t of this.tanks) if (!t.dead && Math.abs(t.x - p.x) < p.w / 2 + 1) this.hurt(t, p.hot ? 14 : 9, p.owner, 'fire');
+    for (const t of this.tanks) { let worst = null; for (const p of this.patches) if (p.type === 'fire' && !t.dead && Math.abs(t.x - p.x) < p.w / 2 + 1 && (!worst || (p.hot || 0) > (worst.hot || 0))) worst = p; if (worst) this.hurt(t, worst.hot ? 20 : 13, worst.owner, 'fire'); } // standing in fire hurts once, however many flames overlap
     for (const t of this.tanks) { if (t.dead) continue; const s = t.status; if (s.burn) this.hurt(t, 5, -1, 'burn'); if (t.y + 1.5 < this.tide) { this.hurt(t, 22, -1, 'drown'); s.wet = 2; s.burn = 0; } for (const k in s) if (s[k] > 0) s[k]--; }
     for (const p of this.props) {
       p.turns--; p.y = this.ground(p.x);
-      if (p.type === 'tesla') { let b = null, bd = 34; for (const t of this.tanks) { const d = Math.hypot(t.x - p.x, t.y - p.y); if (!t.dead && t.team !== this.tanks[p.owner].team && d < bd) { b = t; bd = d; } } if (b) { this.emit({ t: 'bolt', x0: p.x, y0: p.y + 4, x1: b.x, y1: b.y + MID }); this.hurt(b, 13, p.owner, 'volt'); } }
+      if (p.type === 'tesla') { let b = null, bd = 34; for (const t of this.tanks) { const d = Math.hypot(t.x - p.x, t.y - p.y); if (!t.dead && t.team !== this.tanks[p.owner].team && d < bd) { b = t; bd = d; } } if (b) { this.emit({ t: 'bolt', x0: p.x, y0: p.y + 4, x1: b.x, y1: b.y + MID }); this.hurt(b, 16, p.owner, 'volt'); } }
       else if (p.type === 'sleeper') { if (p.turns <= 0) this.blast(p.x, p.y, { kind: 'iron', r: 11, d: 66 }, p.owner); }
       else { p.n++; this.blast(p.x, p.y, { kind: 'iron', r: 5 + p.n * 2.6, d: 14 + p.n * 11 }, p.owner); }
     }
@@ -253,7 +253,7 @@ export class World {
   // Path of a shell with this shot definition, ground and fields included. Used by the aim guide and the AI.
   trace(tid, aim, power, def, { max = 1e9, every = 1, wind = this.wind, points = true } = {}) {
     const t = this.tanks[tid], [x, y] = this.muzzle(t, aim), v = power / 100 * VMAX * (def.v || 1), s = { x, y, def }; let vx = Math.cos(aim) * v, vy = Math.sin(aim) * v; const out = [], save = this.wind; this.wind = wind;
-    let n = 0; for (; n < Math.min(max, 1200); n++) { this.accel(s, ACC); vx += ACC[0] * STEP; vy += ACC[1] * STEP; s.x += vx * STEP; s.y += vy * STEP; if (points && n % every === 0) out.push([s.x, s.y]); if (s.x < -40 || s.x > this.W + 40) break; if (s.x >= 0 && s.x <= this.W && s.y <= this.ground(s.x)) break; }
+    let n = 0; for (; n < Math.min(max, 1200); n++) { this.accel(s, ACC); vx += ACC[0] * STEP; vy += ACC[1] * STEP; if (def.apex?.drop && vy <= 0) vx = 0; s.x += vx * STEP; s.y += vy * STEP; if (points && n % every === 0) out.push([s.x, s.y]); if (s.x < -40 || s.x > this.W + 40) break; if (s.x >= 0 && s.x <= this.W && s.y <= this.ground(s.x)) break; }
     this.wind = save; return { points: out, x: s.x, y: s.y, n };
   }
 }
