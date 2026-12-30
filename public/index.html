@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shellwright</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="description" content="A realistic artillery duel on the floor of a drained sea. 48 shells that react with each other, a story campaign, simultaneous Crossfire, and an AI gunner that learns your range. Free, in the browser.">
+<meta name="theme-color" content="#1a1411">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.webmanifest"><link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./ui/style.css">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#1a1411;color:#efe6d6;overscroll-behavior:none}#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}#ui{position:fixed;inset:0;pointer-events:none}#boot{position:fixed;inset:0;display:grid;place-content:center;text-align:center;font:600 28px Georgia,serif;background:#1a1411;transition:opacity .6s;padding:24px}#boot small{display:block;font:400 15px system-ui,sans-serif;opacity:.7;margin-top:10px}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="c" aria-label="Battlefield"></canvas><div id="ui"></div>
+<div id="boot">Shellwright<small id="bootmsg">Warming the guns</small></div>
+<noscript>Shellwright needs JavaScript and WebGL 2.</noscript>
+<script type="module" src="./main.js"></script>
+</body></html>

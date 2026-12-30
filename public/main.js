@@ -1,0 +1,185 @@
+// Boot and game controller: connects the simulation, the renderer, the interface and the sound.
+import { View } from './render/view.js';
+import { UI } from './ui/ui.js';
+import { AudioEngine } from './audio/audio.js';
+import { Match, deal, toLoadout, allShells } from './sim/match.js';
+import { MISSIONS, GUNNERS, CORVANE, BIOMES, TWISTS, PERKS } from './sim/content.js';
+import { WEAPONS, BY_ID } from './sim/weapons.js';
+import { STEP } from './sim/world.js';
+
+const $ = id => document.getElementById(id), KEY = 'shellwright.v1';
+const PLAYER = { name: 'Wren', style: 'wren', color: '#d98a3d' };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v, pick = a => a[Math.random() * a.length | 0], newSeed = () => 1 + (Math.random() * 2e9 | 0);
+let save = { done: {}, unlocked: 1, best: 0, run: null, last: {}, set: { quality: 'auto', sfx: .8, music: .5, shake: true, guide: 'short' } };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) save = { ...save, ...s, set: { ...save.set, ...s.set } }; } catch { /* private mode */ }
+const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* ignore */ } };
+
+let view, ui, audio, match = null, game = null, paused = false, ff = false, moveDir = 0, menuWorld = null, screen = 'title', acc = 0, prev = 0;
+let ghost = null, track = null, guideDirty = true, overAt = 0, pending = null, aiLead = 0, holdCam = 0;
+const canvas = $('c');
+
+// ---------- helpers ----------
+const human = () => { if (!match || match.phase !== 'aim') return null; if (match.cross) { const p = match.players.find(p => !p.ai && !p.locked && !match.tank(p.id).dead); return p || null; } const p = match.player(); return p.ai ? null : p; };
+const meId = () => human()?.id ?? game?.lastMe ?? 0;
+function show(name, data = {}) { screen = name; ui.screen(name, data); }
+const menus = {
+  title: () => ({ save }), campaign: () => ({ done: save.done, unlocked: save.unlocked }), duel: () => ({ last: save.last }), crossfire: () => ({ last: save.last }),
+  gauntlet: () => ({ best: save.best, run: save.run && { n: save.run.n, hp: save.run.hp, maxHp: save.run.maxHp, perks: save.run.perks } }), local: () => ({ last: save.last }), arsenal: () => ({}), settings: () => ({ ...save.set, from: match ? 'pause' : 'title' }), pause: () => ({ objective: game?.objective, mode: game?.mode }),
+};
+function toMenu(name = 'title') {
+  match = null; game = null; paused = false; ff = false; pending = null; audio.motor(false); view.setAim(null); view.setGhost(null);
+  const b = pick(BIOMES).id, m = new Match({ seed: newSeed(), biome: b, wind: 2, players: [{ ...PLAYER, team: 0, x: 78, loadout: [] }, { name: '', style: 'vesper', color: '#8a6fb3', team: 1, x: 158, loadout: [] }] });
+  menuWorld = m.world; menuWorld.events.length = 0; view.load(menuWorld); view.setCamera('menu', {}); audio.music('menu', b); show(name, menus[name]());
+}
+const gunner = id => id === 'corvane' ? CORVANE : GUNNERS.find(g => g.id === id) || GUNNERS[0];
+const foe = (id, skill, hp, loadout, name) => { const g = gunner(id); return { name: name || g.name, style: g.style, color: g.color, team: 1, hp, ai: { profile: g, skill }, loadout }; };
+
+// ---------- starting fights ----------
+function begin(g, cfg) {
+  game = g; g.cfg = cfg; g.t0 = 0; paused = false; ff = false; ghost = track = null; overAt = 0; pending = null; moveDir = 0; g.lastMe = 0; g.biggest = 0; g.combos = 0;
+  const copy = { ...cfg, players: cfg.players.map(p => ({ ...p, loadout: p.loadout.map(l => ({ ...l })) })) };
+  match = new Match(copy); menuWorld = null; view.load(match.world); view.setGhost(null); audio.music(g.tense ? 'tense' : 'battle', cfg.biome); show('battle'); battleCam(); guideDirty = true;
+}
+function mission(i) {
+  const m = MISSIONS[i]; if (!m) return toMenu('campaign');
+  const rules = { tideRise: m.tideRise, wet: m.wet, patches: m.patches, steady: 1 };
+  const go = () => { begin({ mode: 'campaign', i, objective: m.objective, tutorial: m.tutorial, tense: i > 7 }, { seed: m.seed, biome: m.biome, wind: m.wind, cross: !!m.cross, rules, players: [{ ...PLAYER, team: 0, hp: m.hp || 200, loadout: toLoadout(m.loadout) }, ...m.foes.map((f, k) => foe(f, m.skill, m.foeHp, toLoadout(m.foeLoad), m.foeNames?.[k]))] }); if (m.tutorial) tutorial(0); };
+  // Scenes play over the real battlefield.
+  begin({ mode: 'campaign', i, scene: true, objective: m.objective }, { seed: m.seed, biome: m.biome, wind: m.wind, rules, players: [{ ...PLAYER, team: 0, loadout: toLoadout({}) }, ...m.foes.map((f, k) => foe(f, 0, 100, toLoadout({}), m.foeNames?.[k]))] });
+  const me = match.tank(0); view.setCamera('cine', { x: me.x + 5, y: me.y + 4, dist: 30, pan: 1.2, rise: .4 }); audio.music('story', m.biome); ui.story({ lines: m.intro, title: m.name, biome: m.biome }, go);
+}
+function tutorial(n) { const T = ['Drag on the battlefield to aim. Distance sets power.', 'The nudge buttons move one step at a time. Press Fire when ready.', 'The faint line is your last shot. Correct from there.']; if (T[n]) ui.toast(T[n]); if (game) game.tut = n; }
+const hands = seed => [0, 1, 2].map(k => deal(seed + k * 101, 17, ['updraft']));
+function duel(mode, o) {
+  save.last = { ...save.last, ...o }; store(); const seed = newSeed(), H = hands(seed), g = gunner(o.gunner || 'pip');
+  show('draft', { title: 'Choose your crate', who: g.name, hands: H });
+  pending = i => { const rest = H.filter((_, k) => k !== i); begin({ mode, objective: `Defeat ${g.name}`, opts: o, tense: g.id === 'abacus' }, { seed, biome: !o.biome || o.biome === 'random' ? pick(BIOMES).id : o.biome, cross: mode === 'crossfire', players: [{ ...PLAYER, team: 0, loadout: [...toLoadout(), ...H[i]] }, foe(g.id, +o.skill || 0, 200, [...toLoadout(), ...pick(rest)])] }); };
+}
+function local(o) {
+  const seed = newSeed(), H = hands(seed), names = o.names || ['Player one', 'Player two'], got = [];
+  const ask = k => { show('draft', { title: `${names[k]}, choose your crate`, who: names[1 - k], hands: H.filter((_, i) => !got.includes(i)) }); pending = i => { got.push([0, 1, 2].filter(x => !got.includes(x))[i]); if (k === 0) return ask(1); begin({ mode: 'local', opts: o, objective: '' }, { seed, biome: !o.biome || o.biome === 'random' ? pick(BIOMES).id : o.biome, cross: !!o.cross, players: names.map((n, t) => ({ ...PLAYER, name: n, style: t ? 'corvane' : 'wren', color: t ? '#5b7f9c' : PLAYER.color, team: t, loadout: [...toLoadout(), ...H[got[t]]] })) }); }; };
+  ask(0);
+}
+function range(o) {
+  begin({ mode: 'range', opts: o, objective: 'Try anything. Targets repair themselves.' }, { seed: newSeed(), biome: pick(BIOMES).id, wind: 0, rules: { range: 1, steady: 1 }, players: [{ ...PLAYER, team: 0, hp: 999, loadout: allShells() }, { name: 'Target', style: 'moss', color: '#7a7466', team: 1, hp: 400, x: 150, loadout: [] , dummy: 1 }, { name: 'Target', style: 'pip', color: '#7a7466', team: 1, hp: 400, x: 196, loadout: [], dummy: 1 }] });
+  if (o.weapon) match.player(0).weapon = o.weapon;
+}
+function gauntlet(o) {
+  if (!o.resume || !save.run) { const H = hands(newSeed()); show('draft', { title: 'Pack for the long road', who: 'everyone', hands: H }); pending = i => { save.run = { n: 1, hp: 200, maxHp: 200, perks: [], load: H[i], seed: newSeed() }; store(); nextFight(); }; } else nextFight();
+}
+function nextFight() {
+  const r = save.run, seed = r.seed + r.n * 7919, tw = r.n === 1 ? null : TWISTS[(seed >>> 3) % TWISTS.length], g = GUNNERS[(seed >>> 5) % Math.min(GUNNERS.length, 1 + r.n)], has = p => r.perks.filter(x => x === p).length;
+  const rules = {}; let wind = null; const id = tw?.id;
+  if (id === 'calm') { wind = 0; rules.steady = 1; } if (id === 'gale') rules.gale = 1; if (id === 'slick') rules.patches = [40, 80, 120, 160, 200].map(x => ['oil', x, 34]); if (id === 'soaked') rules.wet = 2; if (id === 'tide') rules.tideRise = 1.5; if (id === 'wells') rules.wells = [[90, 34], [150, 34]]; if (id === 'brittle') rules.brittle = 1;
+  begin({ mode: 'gauntlet', objective: `Fight ${r.n}: ${g.name}`, twist: tw, calib: has('calib') }, { seed, biome: BIOMES[(seed >>> 7) % 5].id, wind, cross: id === 'cross', rules, players: [{ ...PLAYER, team: 0, hp: r.hp, maxHp: r.maxHp, shield: has('shield') * 40, fuel: 14 + has('tank') * 8, loadout: [...toLoadout(), ...r.load] }, foe(g.id, r.n < 4 ? 0 : r.n < 8 ? 1 : 2, Math.min(280, 85 + r.n * 16), [...toLoadout(), ...deal(seed, 9 + r.n)])] });
+  if (tw) ui.toast(`${tw.name}: ${tw.desc}`);
+}
+const merge = (load, items) => { for (const it of items) { const l = load.find(l => l.id === it.id); if (l) l.n += it.n; else load.push({ ...it }); } };
+function finish() {
+  const g = game, won = match.winner === 0, draw = match.winner === -1, me = match.player(0), t = match.tank(0), f = match.players[1], hull = t.hp / t.maxHp;
+  const pct = p => p.shots ? Math.round(p.hits / p.shots * 100) + '%' : '0%';
+  const stats = [{ label: 'Hits', value: pct(me), foe: pct(f) }, { label: 'Damage', value: Math.round(t.dealt), foe: Math.round(match.tank(1).dealt) }, { label: 'Rounds', value: match.round }, { label: 'Biggest hit', value: g.biggest }, { label: 'Reactions', value: g.combos }];
+  audio.ui(won || g.mode === 'local' ? 'win' : 'lose'); const res = { won, draw, mode: g.mode, stats, canRetry: g.mode !== 'gauntlet', next: null };
+  if (g.mode === 'campaign') {
+    const m = MISSIONS[g.i], stars = won ? 1 + (hull >= .4) + (hull >= .75) : 0;
+    if (won) { save.done[m.id] = Math.max(save.done[m.id] || 0, stars); save.unlocked = Math.max(save.unlocked, Math.min(12, m.id + 1)); store(); }
+    const end = () => show('result', { ...res, title: won ? m.name + ' complete' : draw ? 'Nobody left standing' : 'Crawler lost', stars, next: won ? (g.i < 11 ? 'Next mission' : 'Return to the shore') : null });
+    if (won) { const w = match.tank(0); view.setCamera('cine', { x: w.x, y: w.y + 4, dist: 32, pan: -1, rise: .5 }); audio.music('story', m.biome); ui.story({ lines: m.outro, title: '', biome: m.biome }, end); } else end(); return;
+  }
+  if (g.mode === 'gauntlet') {
+    const r = save.run; if (!won) { save.best = Math.max(save.best, r.n - 1); save.run = null; store(); return show('result', { ...res, title: `Stopped at fight ${r.n}`, next: 'Start again' }); }
+    r.hp = Math.min(r.maxHp, Math.round(t.hp + 25)); r.load = me.loadout.filter(l => l.id !== 'ramrod' && l.n > 0).map(l => ({ ...l })); const s = newSeed(); if (r.perks.includes('scav')) merge(r.load, deal(s + 9, 6).slice(0, 3)); save.best = Math.max(save.best, r.n); r.n++; store();
+    const perks = [...PERKS].sort(() => Math.random() - .5).slice(0, 2), items = deal(s, 9); const options = [...perks.map(p => ({ kind: 'perk', ...p })), { kind: 'crate', id: 'crate', name: 'Shell crate', desc: 'Fresh shells for the rack.', items }];
+    show('reward', { n: r.n, hp: r.hp, maxHp: r.maxHp, options });
+    pending = i => { const o = options[i]; if (o.kind === 'crate') merge(r.load, o.items); else if (o.id === 'plate') { r.maxHp += 30; r.hp += 30; } else if (o.id === 'weld') r.hp = Math.min(r.maxHp, r.hp + 80); else r.perks.push(o.id); store(); nextFight(); }; return;
+  }
+  const w = match.winner >= 0 ? match.players.find(p => p.team === match.winner).name : ''; show('result', { ...res, title: draw ? 'Nobody left standing' : g.mode === 'local' ? `${w} wins` : won ? `${f.name} is beaten` : `${f.name} wins` });
+}
+
+// ---------- player intent ----------
+const again = () => { if (game.mode === 'campaign') mission(game.i); else if (game.mode === 'local') local(game.opts); else if (game.mode === 'range') range(game.opts); else if (game.mode === 'gauntlet') gauntlet({}); else duel(game.mode, game.opts); };
+const starts = { duel: o => duel('duel', o), crossfire: o => duel('crossfire', o), local, gauntlet, range };
+const acts = {
+  nav: ({ to }) => { if (to === 'settings' || to === 'pause') show(to, menus[to]()); else if (match || !menuWorld) toMenu(to); else show(to, menus[to] ? menus[to]() : {}); },
+  start: ({ mode, opts }) => starts[mode]?.(opts || {}), mission: ({ i }) => { if (i < save.unlocked) mission(i); },
+  aim: ({ angle, power }) => { const p = human(); if (!p) return; const t = match.tank(p.id); if (angle != null) t.aim = side(t) > 0 ? angle * Math.PI / 180 : Math.PI - angle * Math.PI / 180; if (power != null) t.power = clamp(power, 5, 100); guideDirty = true; },
+  nudge: ({ da = 0, dp = 0 }) => { const p = human(); if (!p || paused) return; const t = match.tank(p.id); t.aim = clamp(t.aim + side(t) * da * Math.PI / 180, 0, Math.PI); t.power = clamp(t.power + dp, 5, 100); guideDirty = true; audio.ui('tick'); if (game.tut === 0) tutorial(1); },
+  move: ({ dir }) => { moveDir = dir; }, weapon: ({ id }) => { const p = human(); if (p && match.count(p.id, id) > 0) { p.weapon = id; guideDirty = true; audio.ui('tick'); } },
+  fire: () => fire(), ff: ({ on }) => { ff = on ?? !ff; }, pause: () => { if (match && !overAt && !game.scene) { paused = true; show('pause', menus.pause()); audio.motor(false); } }, resume: () => { paused = false; show('battle'); },
+  quit: () => toMenu(game?.mode === 'campaign' ? 'campaign' : 'title'), retry: () => again(), next: () => { if (game.mode === 'campaign') { if (game.i < 11) mission(game.i + 1); else toMenu('title'); } else again(); },
+  pick: ({ id }) => { const f = pending; pending = null; f?.(+id); }, ready: () => { game.pass = false; show('battle'); battleCam(); },
+  setting: ({ key, value }) => { save.set[key] = value; store(); if (key === 'quality') view.setQuality(value); if (key === 'sfx' || key === 'music') audio.setVolume({ sfx: save.set.sfx, music: save.set.music }); guideDirty = true; },
+};
+const act = (n, p = {}) => { audio.unlock(); if (!['aim', 'nudge', 'move', 'weapon', 'fire', 'setting', 'ff'].includes(n)) audio.ui('tap'); acts[n]?.(p); };
+const side = t => { const o = match.world.tanks.filter(q => q.team !== t.team && !q.dead)[0]; return o ? (o.x > t.x ? 1 : -1) : (t.x < 120 ? 1 : -1); }; // which way "angle 0" faces
+function fire() {
+  const p = human(); if (!p || paused || game.pass || screen !== 'battle') return; if (match.count(p.id, p.weapon) < 1) return;
+  game.lastMe = p.id; if (!match.fire(p.id)) return; audio.ui('fire'); view.setAim(null); moveDir = 0; if (game.tut != null && game.tut < 2) tutorial(2);
+  if (match.cross && game.mode === 'local' && match.phase === 'aim' && human()) { const q = human(); game.pass = true; show('pass', { name: q.name, color: q.color, text: 'Shot locked in. Hand over the device.' }); }
+}
+
+// ---------- pointer and keys ----------
+const pts = new Map(); let pinch = 0;
+function aimAt(e) { const p = human(); if (!p || paused || game.pass || screen !== 'battle' || game.scene) return; const t = match.tank(p.id), s = view.toScreen(t.x, t.y + 2.2), dx = e.clientX - s.x, dy = s.y - e.clientY, d = Math.hypot(dx, dy); if (d < 14) return; let a = Math.atan2(dy, dx); if (a < 0) a = a < -Math.PI / 2 ? Math.PI : 0; t.aim = a; t.power = clamp((d - 14) / (Math.min(innerWidth * .62, innerHeight * .72)) * 100, 5, 100); guideDirty = true; }
+canvas.addEventListener('pointerdown', e => { audio.unlock(); pts.set(e.pointerId, [e.clientX, e.clientY]); try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic */ } if (pts.size === 1 && e.button === 0) aimAt(e); pinch = 0; });
+canvas.addEventListener('pointermove', e => { if (!pts.has(e.pointerId)) return; const old = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); if (pts.size === 2) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) view.zoomBy(d / pinch); pinch = d; } else if (e.buttons & 2) view.panBy(old[0] - e.clientX); else aimAt(e); });
+for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { pts.delete(e.pointerId); pinch = 0; if (game?.tut === 0 && n === 'pointerup') tutorial(1); });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('wheel', e => { e.preventDefault(); view.zoomBy(e.deltaY < 0 ? 1.1 : .9); }, { passive: false });
+const held = {};
+addEventListener('keydown', e => {
+  if (e.target.closest?.('input,select,textarea')) return; const k = e.key.toLowerCase(); if (k === 'escape' && !e.repeat) { if (paused) act('resume'); else if (screen === 'battle') act('pause'); return; }
+  if (screen !== 'battle' || paused || game?.scene) return; const p = human(), t = p && match.tank(p.id), s = e.shiftKey ? 5 : 1;
+  if (k === 'arrowleft') t && nud(t, 1, s); else if (k === 'arrowright') t && nud(t, -1, s); else if (k === 'arrowup') act('nudge', { dp: s }); else if (k === 'arrowdown') act('nudge', { dp: -s });
+  else if (k === 'a') { held.a = 1; moveDir = -1; } else if (k === 'd') { held.d = 1; moveDir = 1; } else if (k === ' ' && !e.repeat) fire(); else if (k === 'f' && !e.repeat) ff = !ff;
+  else if ((k === 'q' || k === 'e') && p) { const L = p.loadout.filter(l => l.n > 0), i = L.findIndex(l => l.id === p.weapon); act('weapon', { id: L[(i + (k === 'e' ? 1 : -1) + L.length) % L.length].id }); } else return;
+  e.preventDefault();
+});
+const nud = (t, d, s) => { t.aim = clamp(t.aim + d * s * Math.PI / 180, 0, Math.PI); guideDirty = true; };
+addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (k === 'a' || k === 'd') { held[k] = 0; moveDir = held.a ? -1 : held.d ? 1 : 0; } });
+addEventListener('blur', () => { moveDir = 0; pts.clear(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { audio.suspend(); if (screen === 'battle' && !game?.scene) acts.pause(); } else { audio.resume(); prev = 0; } });
+
+// ---------- frame ----------
+function battleCam() { view.setCamera('battle', { focus: match.world.tanks.filter(t => !t.dead).map(t => t.x) }); }
+function guide() {
+  guideDirty = false; const p = human(); if (!p || game.pass || game.scene || screen !== 'battle') { view.setAim(null); return; }
+  const w = match.world, t = match.tank(p.id), d = BY_ID[w.resolve(p.weapon)], foggy = w.fields.some(f => f.type === 'fog' && Math.abs(f.x - t.x) < f.r);
+  if (d.self || foggy || save.set.guide === 'off') return view.setAim(null);
+  const full = game.mode === 'range', max = full ? 1200 : (save.set.guide === 'long' ? 110 : 62) + (game.tutorial ? 60 : 0) + (game.calib || 0) * 40; view.setAim(w.trace(p.id, t.aim, t.power, d.shot, { every: 5, max }).points, t.color);
+}
+function emit(e) {
+  const w = match ? match.world : menuWorld; view.event(e.t === 'shake' && !save.set.shake ? { ...e, mag: 0 } : e, w); ui.event(e, w, (x, y) => view.toScreen(x, y)); audio.event(e, w); if (!match) return;
+  if (e.t === 'turn') { battleCam(); guideDirty = true; ff = false; if (human()) game.lastMe = human().id; } else if (e.t === 'terrain') guideDirty = true;
+  else if (e.t === 'hit' && match.tank(e.tank).team !== 0 && e.by === 0) game.biggest = Math.max(game.biggest, e.dmg); else if (e.t === 'combo') game.combos++;
+}
+function tick() {
+  const h = human(); if (h && moveDir && !game.pass) { if (match.drive(h.id, moveDir)) guideDirty = true; else if (match.tank(h.id).fuel <= 0) moveDir = 0; }
+  const was = match.phase; match.step(3); if (was === 'aim' && match.phase === 'flight') { view.setCamera('shot'); track = { id: null, pts: [], tank: game.lastMe }; }
+  if (match.phase === 'flight' && track) { const s = match.world.shots.find(s => track.id ? s.id === track.id : s.owner === track.tank); if (s && !match.player(track.tank).ai) { track.id = s.id; track.pts.push([s.x, s.y]); } }
+  if (was === 'flight' && match.phase !== 'flight' && track) { if (track.pts.length > 5) { ghost = track.pts.filter((_, i) => i % 4 === 0); view.setGhost(ghost); } track = null; }
+  if (game.mode === 'range' && match.phase === 'aim') { if (match.player().dummy) match.close(); for (const p of match.players) { const t = match.tank(p.id); if (t.dead) { t.dead = false; t.hp = t.maxHp; } if (p.dummy) t.hp = Math.min(t.maxHp, t.hp + 2); } }
+}
+function frame(now) {
+  requestAnimationFrame(frame); const dt = Math.min(.05, prev ? (now - prev) / 1000 : STEP); prev = now;
+  if (match && !paused && !game.scene) {
+    acc += dt * (ff && match.phase !== 'aim' ? 3 : 1); let n = 0; while (acc >= STEP && n++ < 9) { tick(); acc -= STEP; } if (n >= 9) acc = 0;
+    if (match.phase === 'over' && !overAt) { overAt = now + 2600; } else if (overAt > 0 && now > overAt && screen === 'battle') { overAt = Infinity; const c = game; finish(); void c; }
+  } else if (match && !paused) { match.world.events.length = 0; }
+  const w = match ? match.world : menuWorld; if (!w) return;
+  if (w.events.length) { const E = w.events; w.events = []; for (const e of E) emit(e); }
+  if (guideDirty && match) guide(); audio.motor(!!(moveDir && human()));
+  view.frame(w, paused ? 0 : dt);
+  if (match && screen === 'battle' && !game.scene) ui.hud(hud());
+}
+const H = {};
+function hud() {
+  const id = meId(), t = match.tank(id), p = match.player(id), h = human(), a = t.aim * 180 / Math.PI;
+  H.phase = match.phase === 'over' ? 'over' : match.phase !== 'aim' ? 'flight' : h ? 'aim' : 'enemy'; H.turn = match.cur; H.round = match.round; H.wind = match.world.wind; H.angle = side(t) > 0 ? a : 180 - a; H.power = t.power; H.fuel = t.fuel; H.maxFuel = t.maxFuel; H.tanks = match.world.tanks; H.me = id; H.weapon = { id: p.weapon }; H.loadout = p.loadout; H.crossfire = match.cross; H.locked = p.locked; H.objective = game.objective; H.canFire = !!h && match.count(id, p.weapon) > 0; H.ff = ff; H.twist = game.twist || null; H.mode = game.mode; H.tide = match.world.tide; return H;
+}
+
+try {
+  view = new View(canvas, { quality: save.set.quality }); audio = new AudioEngine(); audio.setVolume({ sfx: save.set.sfx, music: save.set.music }); ui = new UI($('ui'), act);
+  addEventListener('resize', () => view.resize()); toMenu(); requestAnimationFrame(frame); requestAnimationFrame(() => setTimeout(() => { $('boot').style.opacity = 0; setTimeout(() => $('boot').remove(), 700); }, 120));
+  window.__game = { get match() { return match; }, get game() { return game; }, get screen() { return screen; }, view, act, WEAPONS, save }; // for tests
+} catch (e) { console.error(e); $('bootmsg').textContent = 'This device could not start WebGL 2. Try an up to date Chrome, Safari or Firefox.'; }
