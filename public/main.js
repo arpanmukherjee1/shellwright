@@ -39,6 +39,7 @@ function begin(g, cfg) {
   game = g; g.cfg = cfg; g.t0 = 0; paused = false; ff = false; ghost = track = null; overAt = 0; pending = null; moveDir = 0; g.lastMe = 0; g.biggest = 0; g.combos = 0;
   const copy = { ...cfg, players: cfg.players.map(p => ({ ...p, loadout: p.loadout.map(l => ({ ...l })) })) };
   match = new Match(copy); menuWorld = null; view.load(match.world); view.setGhost(null); audio.music(g.tense ? 'tense' : 'battle', cfg.biome); show('battle'); battleCam(); guideDirty = true;
+  if (!g.scene && !g.tutorial && innerHeight > innerWidth && !save.tipped) { save.tipped = 1; store(); setTimeout(() => ui.toast('Pinch to zoom, or turn your phone sideways for a wider view.'), 1500); }
 }
 function mission(i) {
   const m = MISSIONS[i]; if (!m) return toMenu('campaign');
