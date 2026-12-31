@@ -36,7 +36,7 @@ export const WEAPONS = [
   W('sunspear', 'Sunspear', 'fire', 4, 'A marker. Then a beam straight down.', { size: .5, look: 'orb' }, [{ e: 'beam', delay: 1.1, r: 7, d: 54 }]),
   // Frost
   W('rime', 'Rime', 'frost', 1, 'Chills. Iron shatters whatever is cold.', { look: 'ice' }, [blast('frost', 8, 20, { carve: .5 }), patch('frost', 16, 3)]),
-  W('glacier', 'Glacier', 'frost', 2, 'Throws up a wall of ice.', { look: 'ice' }, [blast('frost', 7, 16, { carve: 0 }), { e: 'raise', w: 4.5, h: 15, steep: 1 }]),
+  W('glacier', 'Glacier', 'frost', 2, 'Throws up a wall of ice.', { look: 'ice' }, [blast('frost', 7, 16, { carve: 0 }), { e: 'raise', w: 4.5, h: 15, steep: 1, ice: 1 }]),
   W('icebreaker', 'Icebreaker', 'frost', 2, 'Triple damage to a chilled tank.', { look: 'dart', v: 1.1 }, [blast('iron', 6, 24, { shatter: 3 })]),
   W('snowball', 'Snowball', 'frost', 2, 'Rolls downhill and grows as it goes.', { look: 'snow', roll: 5, grow: 1 }, [blast('frost', 6, 26, { carve: .4 })]),
   W('icicles', 'Icicles', 'frost', 3, 'Stops at its peak, then falls straight down.', { look: 'ice', v: 1.42, apex: { n: 6, spread: 0, drop: 3, shot: { look: 'ice', size: .6, g: 1.7, wind: 0, hit: [blast('frost', 4.6, 20, { carve: .8 })] } } }, [blast('frost', 6, 22)]),

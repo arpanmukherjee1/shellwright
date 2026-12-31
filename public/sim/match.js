@@ -18,7 +18,7 @@ export class Match {
     this.r = { rng: seed ^ 0x9e3779b9 }; this.rules = rules; this.cross = cross;
     const w = this.world = new World({ seed, biome, wind: wind ?? (rngNext(this.r) - .5) * 9 });
     const left = players.filter(p => p.team === players[0].team).length; let i = 0, j = 0;
-    this.players = players.map(p => { const mine = p.team === players[0].team, k = mine ? i++ : j++, n = mine ? left : players.length - left; const x = p.x ?? (mine ? 34 + k * 26 + rngNext(this.r) * 12 : w.W - 34 - k * 30 - rngNext(this.r) * 12); return { ...p, _x: x }; });
+    this.players = players.map(p => { const mine = p.team === players[0].team, k = mine ? i++ : j++, n = mine ? left : players.length - left; const x = p.x ?? (mine ? 44 + k * 26 + rngNext(this.r) * 12 : w.W - 44 - k * 26 - rngNext(this.r) * 12); return { ...p, _x: x }; });
     for (const p of this.players) { const t = w.addTank({ x: p._x, name: p.name, style: p.style, color: p.color, team: p.team, hp: p.hp || 200, maxHp: p.maxHp || p.hp || 200, shield: p.shield || 0, fuel: p.fuel || FUEL, maxFuel: p.fuel || FUEL }); p.id = t.id; p.weapon = 'ramrod'; p.locked = false; p.shots = 0; p.hits = 0; p.mind = p.ai ? new Gunner(p.ai.profile, p.ai.skill, seed * 31 + t.id * 77) : null; }
     w.collide = cross; w.tide = Math.min(...w.h) + (rules.tideStart ?? -2.5);
     for (const [type, x, ww] of rules.patches || []) w.addPatch(type, x, ww, 9, -1);

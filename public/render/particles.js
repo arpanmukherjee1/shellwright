@@ -8,61 +8,72 @@ export const T = { SMOKE: 0, SPARK: 1, GLOW: 2, RING: 3, DROP: 4, DIRT: 5, FLAME
 const S = 20;
 export class Particles {
   constructor(tex, cap) {
-    this.cap = cap; this.a = new Float32Array(cap * S); for (let i = 0; i < cap; i++) { this.a[i * S + 3] = -1e4; this.a[i * S + 7] = .01; } this.i = 0; this.lo = cap; this.hi = -1; this.wrap = false; this.density = 1;
+    cap = Math.round(cap * 1.6); this.cap = cap; this.end = new Float64Array(cap); this.a = new Float32Array(cap * S); for (let i = 0; i < cap; i++) { this.a[i * S + 3] = -1e4; this.a[i * S + 7] = .01; } this.i = 0; this.lo = cap; this.hi = -1; this.wrap = false; this.density = 1;
     const g = this.g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3)); g.setIndex([0, 1, 2, 0, 2, 3]);
     this.b = new THREE.InstancedInterleavedBuffer(this.a, S); this.b.setUsage(THREE.DynamicDrawUsage); for (let k = 0; k < 5; k++) g.setAttribute('p' + k, new THREE.InterleavedBufferAttribute(this.b, 4, k * 4)); g.instanceCount = cap;
-    this.mat = shaderMat({ transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, uniforms: { ...U, tSmoke: { value: tex.make('smoke', 1024) } },
+    this.mat = shaderMat({ transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, uniforms: { ...U, uMinW: this.minW = { value: .003 }, tSmoke: { value: tex.make('smoke', 1024) } },
       vertexShader: ATMOS + FIELD + /* glsl */`
-      attribute vec4 p0,p1,p2,p3,p4; varying vec2 vQ, vC; varying vec4 vCol; varying vec4 vK; varying vec3 vW; varying float vG; varying vec2 vR;
+      attribute vec4 p0,p1,p2,p3,p4; uniform float uMinW; varying vec2 vQ, vC, vR; varying vec4 vCol, vK, vF, vG; varying vec3 vW; varying float vS;
       void main(){
-        float t = uTime - p0.w, age = t/p1.w; vQ = position.xy; vK = vec4(age, p4.x, p4.z, p4.y);
-        if(age < 0. || age >= 1.){ gl_Position = vec4(0.,0.,-9.,1.); vC=vec2(0.); vCol=vec4(0.); vW=vec3(0.); vG=0.; vR=vec2(1.,0.); return; }
+        float t = uTime - p0.w, age = t/p1.w; vQ = position.xy; vK = vec4(age, p4.x, p4.z, p4.w); vF = vG = vec4(0.); vS = 1.; vR = vec2(1.,0.);
+        if(age < 0. || age >= 1.){ gl_Position = vec4(0.,0.,-9.,1.); vC=vec2(0.); vCol=vec4(0.); vW=vec3(0.); return; }
         float k = max(p2.w, .02), g = p2.z, d = (1.-exp(-k*t))/k; float ty = floor(p4.x+.5);
         vec3 vt = vec3(uWind*(ty<.5||ty>5.5?.55:.18), -g/k, 0.); vec3 c = p0.xyz + (p1.xyz - vt)*d + vt*t;
-        vec3 vel = (p1.xyz - vt)*exp(-k*t) + vt;
+        vec3 vel = (p1.xyz - vt)*exp(-k*t) + vt; vCol = p3;
         if(ty < .5) c += vec3(sin(t*1.3+p4.y*40.), .35*sin(t*1.1+p4.y*70.), 0.)*.35*age*p2.y*.35;
-        float gy = groundY(c.xz); float sz = mix(p2.x, p2.y, 1.-pow(1.-age, ty<.5||ty>4.5 ? 2.4 : 1.));
-        if((ty>.5&&ty<1.5) || ty==4.) c.y = max(c.y, gy+.05);
+        float sz = mix(p2.x, p2.y, 1.-pow(1.-age, ty<.5||ty>4.5 ? 2.4 : 1.));
+        if((ty>.5&&ty<1.5) || ty==4.) { float gy = groundY(c.xz)+.05; if(gy-c.y<2.5) c.y = max(c.y, gy); }   // a wall that rises over a spark does not carry it to the top
         vec3 R = vec3(viewMatrix[0][0],viewMatrix[1][0],viewMatrix[2][0]), Up = vec3(viewMatrix[0][1],viewMatrix[1][1],viewMatrix[2][1]);
-        vec3 toC = normalize(cameraPosition - c); vec3 w; float rot = p4.y*6.2832 + (p4.y-.5)*t*.7*exp(-age*2.); vR = vec2(cos(rot), sin(rot));
-        if(ty==1.||ty==4.){ vec3 dir = vel; float l = length(dir); dir/=max(l,1e-3); vec3 side = normalize(cross(dir,toC)); float len = max(sz, l*(ty==1.?.045:.028)); w = c + side*position.x*sz + dir*position.y*len; vR=vec2(1.,0.); }
-        else if(ty==3.){ w = c + vec3(position.x*sz, 0., -position.y*sz*.9); w.y = mix(c.y, groundY(w.xz), .85) + .25; }
-        else if(ty==5.){ vec3 dir=vel-toC*dot(vel,toC); float l=length(dir); dir=l>.01?dir/l:Up; vec3 side=normalize(cross(dir,toC)); float st=1.+min(l*.13,2.); w=c+(side*position.x+dir*position.y*st)*sz+toC*sz*.6; float s0=dot(side,R), c0=dot(dir,R); vR=vec2(s0,dot(side,Up)); }
-        else { vec2 q = mat2(vR.x,vR.y,-vR.y,vR.x)*position.xy; w = c + (R*q.x + Up*q.y)*sz + toC*sz*(ty==2.? .9 : .55); }
-        vW = w; vG = ty==3.||ty==1.||ty==4. ? 0. : (gy - min(0.,0.)); float cell = floor(fract(p4.y*7.31)*16.); vC = (vec2(mod(cell,4.), floor(cell/4.)) + position.xy*.48+.5)/4.;
-        vCol = p3; gl_Position = projectionMatrix*viewMatrix*vec4(w,1.); vK.w = p4.w;
+        vec3 cc = cameraPosition - c; float dist = length(cc); vec3 toC = cc/dist; vec3 w;
+        if(ty==1.||ty==4.){ // streaks: never thinner than a pixel or so; a line that would be thinner gets dimmer instead of wider
+          float mn = dist*uMinW/projectionMatrix[1][1], th = max(sz, mn); vCol.a *= mix(sz/th, 1., .55); vec3 dir = vel; float l = length(dir); dir/=max(l,1e-3); vec3 side = normalize(cross(dir,toC)); float len = max(th, l*(ty==1.?.045:.028)); w = c + side*position.x*th + dir*position.y*len; }
+        else if(ty==3.) w = c + vec3(position.x*sz, 0., -position.y*sz);   // flat on the water
+        else if(ty==5.){ // thrown earth. heat holds the speed step to the next puff on the same ray, so a finger of dirt stretches instead of breaking into ovals
+          bool ray = p4.z > 0.; vec3 q = ray ? p1.xyz : vel; vec3 dir = q-toC*dot(q,toC); float l=length(dir); dir=l>.01?dir/l:Up; vec3 side=normalize(cross(dir,toC)); float st = ray ? 1.15 + p4.z*d/max(sz,.05) : 1.+min(l*.13,2.); w=c+(side*position.x+dir*position.y*st)*sz+toC*sz*.6; vR=vec2(dot(side,R),dot(side,Up)); vK.z = 0.; }
+        else if(ty==6.){ // flame: a tongue along its own motion, always leaning up
+          vec3 q = vel + vec3(uWind*.12,1.6,0.); vec3 dir = q-toC*dot(q,toC); float l=length(dir); dir=l>.01?dir/l:Up; vec3 side=normalize(cross(dir,toC)); float fl = p4.w>.5?1.:-1.; w=c+(side*position.x*fl*.92+dir*position.y*(1.2+min(l*.045,.9)))*sz+toC*sz*.55; }
+        else { float rot = p4.y*6.2832 + (p4.y-.5)*t*.7*exp(-age*2.); vR = vec2(cos(rot), sin(rot)); vec2 q = mat2(vR.x,vR.y,-vR.y,vR.x)*position.xy; w = c + (R*q.x + Up*q.y)*sz + toC*sz*(ty==2.? .9 : .55); }
+        if(ty<.5||ty>4.5){ // soft edges against the land: the height field is read here and at two points toward the camera
+          vec3 v = normalize(cameraPosition-w); float a = sz*.9+.7, b = sz*2.4+4.; vec3 u = w+v*a, z = w+v*b; vF = vec4(fieldUV(w.xz), fieldUV(u.xz)); vG = vec4(fieldUV(z.xz), v.y*a, v.y*b); vS = clamp(sz*.5, .25, 1.6); }
+        vW = w; float cell = floor(fract(p4.y*7.31)*16.); vC = (vec2(mod(cell,4.), floor(cell/4.)) + position.xy*.48+.5)/4.;
+        gl_Position = projectionMatrix*viewMatrix*vec4(w,1.);
       }`,
       fragmentShader: ATMOS + /* glsl */`
-      uniform sampler2D tSmoke, tNoise; varying vec2 vQ, vC; varying vec4 vCol, vK; varying vec3 vW; varying float vG; varying vec2 vR;
-      vec3 fire(float x){ return vec3(9.,2.5,.45)*pow(x,1.5) + vec3(5.,4.6,3.2)*pow(max(x-.45,0.)*1.8,3.) + vec3(.7,.04,.0)*smoothstep(0.,.3,x); }
+      uniform sampler2D tSmoke, tNoise, tField; varying vec2 vQ, vC, vR; varying vec4 vCol, vK, vF, vG; varying vec3 vW; varying float vS;
+      vec3 fire(float x){ return vec3(6.4,1.75,.26)*pow(x,1.5) + vec3(2.6,2.7,1.5)*pow(max(x-.5,0.)*1.8,2.5) + vec3(.6,.035,.0)*smoothstep(0.,.3,x); }
+      float land(){ float a = vW.y - texture2D(tField, vF.xy).r, b = vW.y + vG.z - texture2D(tField, vF.zw).r, c = vW.y + vG.w - texture2D(tField, vG.xy).r;
+        return smoothstep(-.12, vS, a)*smoothstep(0., vS*.7, b)*smoothstep(0., vS*.6, c); }
       void main(){
         float age=vK.x, ty=floor(vK.y+.5), heat=vK.z, r=length(vQ); vec3 col=vec3(0.); float a=0.;
         if(ty<.5 || ty>4.5){
-          vec4 s = texture2D(tSmoke, vC); float er = ty>5.5 ? smoothstep(.1,1.,age)*.75 : smoothstep(.25,1.,age)*.55;
-          float den = smoothstep(er, er+.52, s.b - s.a*er*.4); float fin = smoothstep(0.,ty>5.5?.12:.05,age);
-          float soft = smoothstep(-.05, 1., (vW.y - vG)/1.3 + .15);
-          if(ty>5.5){ float f = max(den*(1.-age)*(.40+.62*s.b)*heat - s.a*(.22+.5*age), 0.); f*=soft; col = fire(clamp(f,0.,1.3))*vCol.rgb*fin; a = f*.35*vCol.a; if(f<.01) discard; gl_FragColor=vec4(col,a); return; }
+          vec4 s = texture2D(tSmoke, vC); float soft = land();
+          if(ty>5.5){ float up = vQ.y*.5+.5, wd = mix(1., .34, up*up); float shape = smoothstep(1., .25, abs(vQ.x)/wd)*smoothstep(1., .5, up)*smoothstep(0., .22, up);
+            float n = textureLod(tNoise, vec2(vW.x+vW.z*.6, vW.y)*.14 - vec2(0., uTime*.5), 0.).r, er = .10+.68*age; float den = smoothstep(er, er+.5, s.b);
+            float f = den*shape*(1.-age)*(.62+.62*s.b)*heat - s.a*(.20+.5*age) - max(n-.34,0.)*(.7+1.1*age); f = max(f,0.)*soft*smoothstep(0.,.34,age); if(f<.01) discard; gl_FragColor=vec4(fire(min(f,1.1))*vCol.rgb*vCol.a, min(f*.75,.7)*vCol.a); return; }
+          float ra = vK.w*6.283; vec2 nr = vec2(cos(ra), sin(ra)); float n1 = textureLod(tNoise, mat2(nr.x,nr.y,-nr.y,nr.x)*(vec2(vW.x+vW.z*.6, vW.y)*.075 - vec2(0., uTime*(heat>0. ? .16 : .04))) + nr, 0.).r, er = smoothstep(.15,1.,age)*.5; float den = smoothstep(er, er+.52, s.b - s.a*er*.4 - max(n1-.40,0.)*(.40+.7*age)), fin = smoothstep(0.,.05,age);
           vec2 n = s.rg*2.-1.; n = mat2(vR.x,vR.y,-vR.y,vR.x)*n; vec3 N = normalize(vec3(n, .75));
           vec3 L = normalize((viewMatrix*vec4(uKey,0.)).xyz); float lit = dot(N,L)*.5+.5; lit = lit*lit*mix(1.25,.7,s.b); float top = N.y*.5+.5;
           vec3 smoke = vCol.rgb*(uKeyCol*lit*.40 + uAmb*mix(.45,1.35,top)*.95 + uGnd*(1.-top)*.18 + hazeColor(normalize(vW-cameraPosition))*.10 + flashLight(vW, vec3(0.,.7,.7))*.8);
           a = den*vCol.a*fin*(1.-smoothstep(.55,1.,age))*soft; if(a<.004 && heat<=0.) discard;
-          smoke = applyFog(smoke, vW); float h = heat*(1.-smoothstep(.0,.55,age)); 
-          float hot = clamp(h*(s.b*1.25 + .25) - (s.a*.9)*(1.-h*.8) - .05, 0., 1.25); col = smoke*a + fire(hot)*den*fin*soft; 
-        } else if(ty<1.5){ float c = max(0.,1.-abs(vQ.x)); float l = smoothstep(-1.,.7,vQ.y)*smoothstep(1.,.8,vQ.y); a = c*c*l; float f=(1.-age); f*=.7+.3*sin(age*90.+vK.w*50.); col = vCol.rgb*a*f*vCol.a; a = 0.; }
+          smoke = applyFog(smoke, vW); col = smoke*a;
+          if(heat>0.){ float h = heat*(1.-smoothstep(.0,.5,age));
+            float hot = clamp(h*(s.b*1.15 + .15) - s.a*(.62+.4*(1.-min(h,1.))) - max(n1-.36,0.)*(.9+.9*(1.-min(h,1.))) - .04, 0., 1.1); col += fire(hot)*den*fin*soft; }
+        } else if(ty<1.5){ float c = max(0.,1.-abs(vQ.x)); float l = smoothstep(-1.,.7,vQ.y)*smoothstep(1.,.8,vQ.y); a = c*c*l; float f=(1.-age); f*=.8+.2*sin(age*40.+vK.w*50.); col = vCol.rgb*a*f*vCol.a; a = 0.; }
         else if(ty<2.5){ float g = max(0.,1.-r); g = g*g*(.5+g*g*2.); float f = (1.-age)*(1.-age); col = vCol.rgb*g*f*vCol.a; a = 0.; }
-        else if(ty<3.5){ float nz = texture2D(tNoise, vQ*.7+vK.w).r; float d = abs(r-.80 - (nz-.5)*.16); a = smoothstep(.17,.0,d)*(1.-age)*(1.-age)*vCol.a*smoothstep(1.,.93,r); col = vCol.rgb*(uKeyCol*.4+uAmb)*a; col += vCol.rgb*heat*a; }
+        else if(ty<3.5){ float nz = texture2D(tNoise, vQ*.7+vK.w).r; float d = abs(r-.80 - (nz-.5)*.16); a = smoothstep(.17,.0,d)*(1.-age)*(1.-age)*smoothstep(0.,.12,age)*vCol.a*smoothstep(1.,.93,r); col = vCol.rgb*(uKeyCol*.4+uAmb)*a; col += vCol.rgb*heat*a; }
         else { float c = max(0.,1.-vQ.x*vQ.x)*(1.-smoothstep(.2,1.,abs(vQ.y))); a = c*vCol.a*(1.-age*age); col = vCol.rgb*(uAmb*1.2+uKeyCol*.35)*a; }
         gl_FragColor = vec4(col, a);
       }` });
     this.mesh = new THREE.Mesh(g, this.mat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 80;
   }
   emit(ty, x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a, grav, drag, heat = 0, delay = 0) {
-    const A = this.a, i = this.i, o = i * S; A[o] = x; A[o + 1] = y; A[o + 2] = z; A[o + 3] = U.uTime.value + delay; A[o + 4] = vx; A[o + 5] = vy; A[o + 6] = vz; A[o + 7] = life; A[o + 8] = s0; A[o + 9] = s1; A[o + 10] = grav; A[o + 11] = drag; A[o + 12] = r; A[o + 13] = g; A[o + 14] = b; A[o + 15] = a; A[o + 16] = ty; A[o + 17] = Math.random(); A[o + 18] = heat; A[o + 19] = Math.random();
+    const now = U.uTime.value; for (let k = 0; k < 24 && this.end[this.i] > now; k++) if (++this.i >= this.cap) { this.i = 0; this.wrap = true; }   // step over living puffs: a reused one would pop out of sight
+    const A = this.a, i = this.i, o = i * S; this.end[i] = now + delay + life; A[o] = x; A[o + 1] = y; A[o + 2] = z; A[o + 3] = U.uTime.value + delay; A[o + 4] = vx; A[o + 5] = vy; A[o + 6] = vz; A[o + 7] = life; A[o + 8] = s0; A[o + 9] = s1; A[o + 10] = grav; A[o + 11] = drag; A[o + 12] = r; A[o + 13] = g; A[o + 14] = b; A[o + 15] = a; A[o + 16] = ty; A[o + 17] = Math.random(); A[o + 18] = heat; A[o + 19] = Math.random();
     if (i < this.lo) this.lo = i; if (i > this.hi) this.hi = i; if (++this.i >= this.cap) { this.i = 0; this.wrap = true; }
     const e = U.uTime.value + delay + life; if (e > (this.until || 0)) this.until = e;
   }
   flush() { this.mesh.visible = (this.until || 0) > U.uTime.value; if (this.hi < 0) return; this.b.clearUpdateRanges(); if (this.wrap) this.b.addUpdateRange(0, this.cap * S); else this.b.addUpdateRange(this.lo * S, (this.hi - this.lo + 1) * S); this.b.needsUpdate = true; this.lo = this.cap; this.hi = -1; this.wrap = false; }
-  clear() { for (let i = 0; i < this.cap; i++) this.a[i * S + 3] = -1e4; this.until = 0; this.i = 0; this.lo = 0; this.hi = this.cap - 1; }
+  clear() { for (let i = 0; i < this.cap; i++) this.a[i * S + 3] = -1e4; this.end.fill(0); this.until = 0; this.i = 0; this.lo = 0; this.hi = this.cap - 1; }
   dispose() { this.g.dispose(); this.mat.dispose(); }
 }
 

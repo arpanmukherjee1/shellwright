@@ -2,6 +2,9 @@
 import * as THREE from 'three';
 import { U, ATMOS } from './glsl.js';
 
+// Shadows fade out toward the edge of the shadow map; without this its border shows on the ground as a hard straight line.
+THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace('return mix( 1.0, shadow, shadowIntensity );', 'vec2 sEd = smoothstep( vec2( .5 ), vec2( .42 ), abs( shadowCoord.xy - .5 ) ); return mix( 1.0, shadow, shadowIntensity * sEd.x * sEd.y );');
+
 const lin = h => new THREE.Color(h);
 export class Sky {
   constructor(renderer, tex) {
@@ -13,7 +16,7 @@ export class Sky {
       varying vec3 vD; uniform int uZ; uniform sampler2D tNoise; uniform vec4 uCl, uRidge; uniform vec3 uClA, uClB, uSunC, uRC; uniform float uSunS, uCamX, uStars;
       float ridgeH(float a, float l){ float f = 1.6 + l*.9; vec2 q = vec2(a*f*.16 + l*.37, l*.31+.13); float n = textureLod(tNoise, q, 0.).r, m = textureLod(tNoise, q*vec2(3.1,1.), 0.).g;
         if(uRidge.x < .5) return (n*.8 + m*.25 - .25);
-        if(uRidge.x < 1.5) { float v=n*.8+m*.2; return .16 + smoothstep(.47,.50,v)*.42 + smoothstep(.55,.57,v)*.28 + m*.08; }
+        if(uRidge.x < 1.5) { float w=textureLod(tNoise, q*vec2(9.,1.)+.21, 1.).b, v=n*.86+m*.09+w*.05*(2.-l)*.5; w=mix(w,.5,l*.5); return .22 + smoothstep(.36,.54,v)*.30 + smoothstep(.48,.66,v)*.20 + (v-.5)*.55 + m*.09 + w*.08; }
         if(uRidge.x < 2.5) return 1.05 - abs(n-.5)*3.6 - abs(m-.5)*1.1;
         float c = abs(a - .42); return max((1.-abs(n-.5)*3.)*.5 - m*.15, l > 1.5 ? 1.25*exp(-c*5.5) - .06*step(c,.03) : 0.); }
       void main(){
@@ -31,18 +34,19 @@ export class Sky {
         if(uStars > 0.){ vec2 sp = rd.xy/(abs(rd.z)+.2)*9.; float st = texture2D(tNoise, sp).a; c += vec3(.8,.85,1.)*smoothstep(.965,.99, st)*smoothstep(.12,.5,e)*(1.-cov)*uStars; }
         // sun and glow
         c += uSunC*uSunS*(pow(sd, 1800.)*.8 + pow(sd, 90.)*.16 + pow(sd, 9.)*.08)*(1.-cov*.7);
+        c = min(c, vec3(3.6));   // only the disc itself goes brighter: edges against the sky stay smooth
         c += uSunC*uSunS*smoothstep(.99984,.99991, sd)*14.*(1.-cov*.85);
         float el = rd.y/length(rd.xz);
         if(el < uRidge.y*2.2){ // far ridges, three depths
           float az = atan(rd.x, -rd.z);
           for(int i=0;i<3+uZ;i++){ float l = 2.-float(i); float a = az + uCamX*.00006*(3.-l) + l*1.7; float ra = l>1.5 && uRidge.x>2.5 ? az : a; float h = ridgeH(ra, l)*uRidge.y*(.55+l*.35) + .004*l; 
-            float m = smoothstep(-.0012,.0012, h - el);
+            float far = uRidge.x > .5 && uRidge.x < 1.5 && l > 1.5 ? 1. : 0., eg = mix(.0022, .009, far), m = smoothstep(-eg, eg, h - el);   // the farthest mesas are only a tone in the haze: no hard outline against the sky
             float s = (ridgeH(ra+.017, l)*uRidge.y*(.55+l*.35) + .004*l - h)/(uRidge.y*(.55+l*.35))*1.4;
             float tx = textureLod(tNoise, vec2(a*1.5, el*6.+l), 1.).r;
             vec3 rc = uRC*uKeyCol*.16*(.55 + clamp(s*2.6,-.5,.8)*-sign(uKey.x)*-1. + (tx-.5)*.7) + uAmb*uRC*.8;
             if(uRidge.x > 1.5 && uRidge.x < 2.5) rc = mix(rc, uAmb*.75+uKeyCol*.12, smoothstep(.4,.6, tx*.5 + el/uRidge.y*.45));
             if(uRidge.x > 2.5 && l > 1.5){ float cc = abs(az-.42); float vein = smoothstep(.10,.0, abs(tx-.5))*smoothstep(.09,.0,cc)*smoothstep(0.,.1,el); rc += vec3(2.2,.3,.03)*vein; c += vec3(1.8,.32,.05)*exp(-cc*16.)*exp(-abs(el-uRidge.y*1.55)*22.)*.55*(1.-m); }
-            c = mix(c, mix(rc, hazeColor(rd), .84+.06*l), m);
+            c = mix(c, mix(rc, hazeColor(rd), .87+.05*l-.12*far), m*(1.-far*.55));
           }
         }
         c = mix(c, hazeColor(rd), smoothstep(0., -.02, rd.y));
@@ -68,7 +72,7 @@ export class Sky {
     if (Math.abs(c.right - R) > .01) { c.left = -R; c.right = R; c.top = R; c.bottom = -R; c.updateProjectionMatrix(); }
     const rx = this._rx ||= new THREE.Vector3(), ry = this._ry ||= new THREE.Vector3(); rx.set(0, 1, 0).cross(k).normalize(); ry.copy(k).cross(rx);
     const a = x * rx.x + y * rx.y, d = x * ry.x + y * ry.y, da = Math.round(a / t) * t - a, dd = Math.round(d / t) * t - d;
-    this.sun.target.position.set(x, y, 0).addScaledVector(rx, da).addScaledVector(ry, dd); this.sun.position.copy(this.sun.target.position).addScaledVector(k, 200);
+    this.sun.target.position.set(x, y, 8).addScaledVector(rx, da).addScaledVector(ry, dd); this.sun.position.copy(this.sun.target.position).addScaledVector(k, 200);
     s.normalBias = Math.max(.05, t * 1.1);
   }
   dispose() { this.mesh.geometry.dispose(); this.mat.dispose(); this.sun.dispose(); }

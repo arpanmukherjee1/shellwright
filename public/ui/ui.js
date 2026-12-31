@@ -21,10 +21,12 @@ ALSO  versus({name,title,style,color,objective,twist}, ms) enemy card, never blo
 
 ACTS  start{mode,opts}: duel/crossfire {gunner,skill:0..2,biome:id|'random'} · gauntlet {resume} · local {names,cross,biome} · range {weapon}
       mission{i} (0-based) nudge move weapon fire ff pause resume quit retry next pick ready setting, and nav{to} for menu moves.
+      Taps that rebuild the battlefield reach the controller about 0.14 s late, once the curtain has closed over the old one.
+COVER cover() -> {top, bottom, left:[w,h], right:[w,h]} pixels the controls take now: full-width bands, then corner boxes above the bottom band.
       tap (no payload) marks a selection inside a screen, for a click sound. If nav is not handled the UI moves by itself. */
 import { WEAPONS, FAMILIES, GUNNERS, BIOMES, MISSIONS, weapon, biome } from './catalog.js';
 import { shellIcon, familyIcon, famStyle, ico } from './icons.js';
-import { portrait } from './portraits.js';
+import { portrait, preload } from './portraits.js';
 import { wordmark, regionArt, seabed, station, MAPW, MAPH } from './art.js';
 import { Diagram } from './diagrams.js';
 import { HUD } from './hud.js';
@@ -47,40 +49,69 @@ const regions = (val) => `<div class="regions" role="radiogroup" aria-label="Reg
 export class UI {
   constructor(root, act) {
     this.root = root; this.raw = act || (() => {}); this.cache = {}; this.stamp = 0; this.keyed = false; this.name = null; root.classList.add('ui'); root.setAttribute('translate', 'no');
-    this.hudv = new HUD(root, (n, p) => this.act(n, p), this); this.layer = el('<div class="layer"></div>'); this.toasts = el('<div class="toasts" role="status" aria-live="polite"></div>'); root.append(this.layer, this.toasts); this.scene = new Story(root);
-    addEventListener('pointerdown', () => { this.keyed = false; }, true); addEventListener('keydown', (e) => this.key(e), true);
+    this.curtain = el('<div class="curtain"></div>'); root.append(this.curtain); this.hudv = new HUD(root, (n, p) => this.act(n, p), this); this.layer = el('<div class="layer"></div>'); this.toasts = el('<div class="toasts" role="status" aria-live="polite"></div>'); root.append(this.layer, this.toasts); this.scene = new Story(root); this.scene.onOut = () => this.curtain.classList.add('up'); preload();
+    addEventListener('pointerdown', () => { this.keyed = false; }, true); addEventListener('touchstart', (e) => { if (e.touches.length > 1) this.aimHint(false); }, { capture: true, passive: true }); addEventListener('keydown', (e) => this.key(e), true);
     root.addEventListener('click', (e) => { const b = e.target.closest('[data-nav],[data-do]'); if (!b || b.disabled) return; if (b.dataset.nav) this.nav(b.dataset.nav); else this.act(b.dataset.do, b.dataset.p ? JSON.parse(b.dataset.p) : {}); });
     root.addEventListener('dragstart', (e) => e.preventDefault());
   }
-  act(n, p = {}) { return this.raw(n, p); }
-  nav(to) { const s = this.stamp; this.act('nav', { to }); if (this.stamp === s) this.screen(to, this.cache[to] || {}); }
-  hud(state) { if (this.name !== 'battle' || this.scene.active) return; if (this.wait) { this.wait = false; this.hudv.show(true); } if (this.vs && this.ph === 'intro' && state.phase !== 'intro') this.vsCut(); this.ph = state.phase; this.hudv.update(state); if (this.ah && state.phase !== 'aim') this.aimHint(false); }
+  act(n, p = {}) {
+    if (this.busy) return; const o = p?.opts || {};
+    if (['mission', 'quit', 'next', 'retry', 'pick'].includes(n) || (n === 'start' && (p.mode === 'range' || (p.mode === 'gauntlet' && o.resume)))) return this.cover_(() => this.raw(n, p));
+    return this.raw(n, p);
+  }
+  nav(to) { if (this.busy) return; const go = () => { const s = this.stamp; this.raw('nav', { to }); if (this.stamp === s) this.screen(to, this.cache[to] || {}); }; if (this.fought && to !== 'settings' && to !== 'pause') this.cover_(go); else go(); }
+  // ---- changing places: a dark curtain hangs between the battlefield and the interface. It closes, the world is swapped, and it opens once frames flow again.
+  cover_(fn) { this.busy = true; this.raw('aim', {}); this.curtain.classList.add('up'); setTimeout(() => { this.busy = false; try { fn(); } finally { this.reveal(); } }, this.still ? 0 : 140); } // the empty 'aim' only wakes the sound inside the tap
+  reveal() {
+    const c = this.curtain; if (!c.classList.contains('up') || this.opening) return; this.opening = true; let good = 0, all = 0, last = 0;
+    const step = (t) => { if (last) good = t - last < 90 ? good + 1 : 0; last = t; if (good < 3 && ++all < 40) return requestAnimationFrame(step); this.opening = false; if (!this.busy && !this.scene.closing) c.classList.remove('up', 'now'); }; requestAnimationFrame(step);
+  }
+  shut() { const c = this.curtain; if (!c.classList.contains('up')) { c.classList.add('now', 'up'); void c.offsetWidth; } }
+  cover() { return this.hudv.cover(); }
+  hud(state) { if (this.name !== 'battle' || this.scene.active) return; if (this.wait) { this.wait = false; this.hudv.show(true); } if (this.vs && this.ph === 'intro' && state.phase !== 'intro') this.vsCut(); this.ph = state.phase; this.hudv.update(state); if (this.hintOn && state.phase !== 'aim') this.aimHint(false); }
   event(e, world, toScreen) { if (e && this.name === 'battle' && !this.scene.active) this.hudv.event(e, world, toScreen); }
-  story(scene, onDone) { this.hudv.show(false); this.hudv.clearFloats(); this.wait = true; this.toasts.textContent = ''; this.scene.play(scene, onDone); }
-  toast(text) {
-    if (!text) return; if (/^\d+ m (short|long)$/.test(text) && this.name === 'battle') return this.hudv.range(text); const t = el(`<p>${esc(text)}</p>`); while (this.toasts.children.length > 1) this.toasts.firstChild.remove(); this.toasts.append(t); setTimeout(() => t.classList.add('bye'), 2200 + String(text).length * 45); setTimeout(() => t.remove(), 2700 + String(text).length * 45);
+  story(scene, onDone) { this.hudv.show(false); this.hudv.clearFloats(); this.wait = true; this.toasts.textContent = ''; this.scene.play(scene, () => { onDone?.(); this.reveal(); }); }
+  goalUp() { if (this.vs) return true; const o = this.hudv.n.obj; return this.name === 'battle' && !o.hidden && o.getAnimations().some((a) => a.playState === 'running' && a.animationName !== 'none'); }
+  toast(text, held) {
+    clearTimeout(this.tw); if (String(text).length > 40 && (held || 0) < 20 && this.goalUp()) { this.tw = setTimeout(() => this.name === 'battle' && this.toast(text, (held || 0) + 1), 350); return; } // the objective is read first
+    if (!text) return; if (/^\d+ m (short|long)$/.test(text) && this.name === 'battle') return this.hudv.range(text); const t = el(`<p>${esc(text)}</p>`); for (const o of this.toasts.children) { o.classList.add('bye'); setTimeout(() => o.remove(), 400); } this.toasts.append(t); this.hintNow(); setTimeout(() => { t.classList.add('bye'); this.hintNow(); }, 2200 + String(text).length * 45); setTimeout(() => t.remove(), 2700 + String(text).length * 45);
   }
 
   /** Enemy introduction at the edge of the field. Never blocks input, leaves after ms. */
   versus(v, ms = 1700) {
     this.vs?.remove(); this.root.classList.remove('vsing'); this.vs = null; if (!v) return; const tw = typeof v.twist === 'string' ? { name: v.twist } : v.twist;
-    const e = this.vs = el(`<aside class="vs" role="status" style="--tc:${esc(v.color || '#d0a45e')}">${portrait(v.style || v.name)}<div><b>${esc(v.name || 'Enemy')}</b>${v.title ? `<i>${esc(v.title)}</i>` : ''}${v.objective ? `<p>${esc(v.objective)}</p>` : ''}${tw?.name ? `<p class="vt">${esc(tw.name)}</p>` : ''}</div></aside>`);
+    const e = this.vs = el(`<aside class="vs" role="status" style="--tc:${esc(v.color || '#d0a45e')}">${portrait(v.style || v.name)}<div><b>${esc(v.name || 'Enemy')}</b>${v.title ? `<i>${esc(v.title)}</i>` : ''}${v.objective && v.objective !== `Defeat ${v.name}` ? `<p>${esc(v.objective)}</p>` : ''}${tw?.name ? `<p class="vt">${esc(tw.name)}</p>` : ''}</div></aside>`);
     this.root.append(e); this.root.classList.add('vsing'); const end = () => { if (this.vs === e) { this.vs = null; this.root.classList.remove('vsing'); } e.remove(); }; let left = Math.max(400, ms - 300), last = 0; const full = left; this.vsCut = () => { left = Math.min(left, 900 - (full - left)); };  // counts drawn time, so a stall while the scene compiles does not eat the card
     const step = (t) => { if (this.vs !== e) return; if (last) left -= Math.min(50, t - last); last = t; if (left > 0) return requestAnimationFrame(step); e.classList.add('bye'); this.root.classList.remove('vsing'); setTimeout(end, 320); }; requestAnimationFrame(step);
   }
   /** Gesture hint for touch aiming: up raises the arc, sideways adds power. */
-  aimHint(show) {
+  aimHint(show) { this.hintOn = !!show; this.hintNow(); }
+  hintNow() {
+    clearTimeout(this.hw); if (this.hintOn && !this.ah && this.goalUp()) { this.hw = setTimeout(() => this.hintNow(), 350); return; }
+    const show = this.hintOn && !this.toasts.querySelector('p:not(.bye)'); // one message at a time: a written tip goes first
     if (!show) { const h = this.ah; this.ah = null; if (h) { h.classList.add('bye'); setTimeout(() => h.remove(), 300); } return; } if (this.ah) return;
-    this.ah = el(`<div class="ah" role="img" aria-label="Drag anywhere to aim. Up raises the arc, sideways adds power."><svg viewBox="0 0 320 170" aria-hidden="true"><path class="gr" d="M8 142H312"/><g class="gn"><path d="M22 142h30l5-8H17zM28 132h18l-4-8H32zM38 125l11-14 4 3-10 13z"/></g><g class="arc"><path d="M52 111Q112 34 172 142"/></g><path class="ax" d="M206 118V54M200 62l6-9 6 9M206 118h76M274 112l9 6-9 6"/><g class="th"><circle class="ri" cx="206" cy="118" r="17"/><path d="M197 119c-1-11 3-18 9-18s10 7 9 18c0 7 7 13 9 23 1 8 1 16 1 26h-37c0-8-2-13-1-23 1-10 9-18 10-26z"/><path class="na" d="M201 113c0-6 2-9 5-9s5 3 5 9c-3 3-7 3-10 0z"/></g></svg><p><span>Up raises the arc</span><span>Sideways adds power</span></p></div>`); this.root.append(this.ah);
+    this.ah = el(`<div class="ah" role="img" aria-label="Drag anywhere to aim. Up raises the arc, sideways adds power."><svg viewBox="8 28 296 122" aria-hidden="true"><path class="gr" d="M8 142H312"/><g class="gn"><path d="M22 142h30l5-8H17zM28 132h18l-4-8H32zM38 125l11-14 4 3-10 13z"/></g><g class="arc"><path d="M52 111Q112 34 172 142"/></g><path class="ax" d="M206 118V54M200 62l6-9 6 9M206 118h76M274 112l9 6-9 6"/><g class="th"><circle class="ri" cx="206" cy="118" r="17"/><path d="M197 119c-1-11 3-18 9-18s10 7 9 18c0 7 7 13 9 23 1 8 1 16 1 26h-37c0-8-2-13-1-23 1-10 9-18 10-26z"/><path class="na" d="M201 113c0-6 2-9 5-9s5 3 5 9c-3 3-7 3-10 0z"/></g></svg><p><span>Up raises the arc</span><span>Sideways adds power</span></p></div>`); this.root.append(this.ah);
   }
 
   screen(name, data = {}) {
     if (name !== 'pause' && name !== 'battle') { this.versus(null); this.aimHint(false); }
-    data = data || {}; this.stamp++; const was = this.name; if (name === 'draft' && was !== 'draft') this.from = ['duel', 'crossfire', 'gauntlet', 'local'].includes(was) ? was : 'title'; this.name = name; this.cache[name] = data; this.diagram?.stop(); this.diagram = null; this.root.dataset.screen = name;
-    if (name === 'battle') { this.layer.textContent = ''; this.layer.className = 'layer'; if (was !== 'pause' && was !== 'pass' && was !== 'settings') { this.hudv.reset(); this.wait = true; this.hudv.show(false); } else if (!this.wait) this.hudv.show(true); document.activeElement?.blur?.(); return; }
+    data = data || {}; this.stamp++; const was = this.name; if (name === 'draft' && was !== 'draft') this.from = ['duel', 'crossfire', 'gauntlet', 'local'].includes(was) ? was : 'title'; this.name = name; this.cache[name] = data; this.still = matchMedia('(prefers-reduced-motion: reduce)').matches; this.diagram?.stop(); this.diagram = null; this.root.dataset.screen = name;
+    if (name === 'battle') { const fresh = !['pause', 'pass', 'settings'].includes(was); this.layer.className = 'layer'; this.swap(null, ''); this.fought = true; if (fresh) { this.shut(); this.hudv.show(false, true); this.hudv.reset(); this.wait = true; } else if (!this.wait) this.hudv.show(true); document.activeElement?.blur?.(); this.reveal(); return; }
+    if (this.fought && ['title', 'campaign', 'duel', 'crossfire', 'gauntlet', 'local', 'arsenal'].includes(name)) { this.fought = false; this.shut(); }
     const over = name === 'pause'; this.hudv.show(false); if (!over && name !== 'settings' && name !== 'pass') { this.scene.close(); this.hudv.clearFloats(); } this.hudv.n.ban.classList.remove('go');
-    const s = (this[`_${name}`] || this._title).call(this, data); s.classList.add('scr', `s-${name}`); this.layer.className = `layer on l-${name}`; this.layer.replaceChildren(s); this.ready?.(); this.ready = null;
+    const s = (this[`_${name}`] || this._title).call(this, data); s.classList.add('scr', `s-${name}`); this.layer.className = 'layer on'; this.swap(s, name, was); this.ready?.(); this.ready = null; this.reveal();
     const f = s.querySelector('[data-first]') || s.querySelector('h1'); if (f) { if (f.tagName === 'H1') f.tabIndex = -1; if (this.keyed || f.tagName === 'H1') f.focus({ preventScroll: true }); }
+  }
+  /** Cross-fade to screen s (null: leave the interface). The old screen stays until the new one's pictures are decoded. */
+  swap(s, name, was) {
+    const L = this.layer, old = [...L.querySelectorAll('.scr:not(.out)')], key = !s ? '' : ['title', 'result', 'pause', 'pass'].includes(name) ? name : 'menu', token = this.token = {};
+    for (const o of old) { o.inert = true; o.setAttribute('aria-hidden', 'true'); }
+    const leave = () => { for (const o of old) { o.classList.add('out'); setTimeout(() => o.remove(), 240); }
+      if (key !== this.scrim) { this.scrim = key; for (const q of L.querySelectorAll('.scrim:not(.out)')) { q.classList.add('out'); setTimeout(() => q.remove(), 440); } if (key) L.append(el(`<div class="scrim k-${key}"></div>`)); } };
+    if (!s) return leave(); const D = { title: 0, draft: 2, reward: 2 }, a = D[was] ?? 1, b = D[name] ?? 1; s.style.setProperty('--dx', `${was && !['pause', 'pass', 'result'].includes(name) ? Math.sign(b - a) * 16 : 0}px`); s.classList.add('hold'); L.prepend(s);
+    const open = () => { if (this.token !== token) return; s.classList.remove('hold'); s.classList.add('in'); leave(); };
+    const pics = [...s.querySelectorAll('img')].filter((i) => !i.complete || !i.naturalWidth); if (!pics.length) return open();
+    let done = false; const once = () => { if (!done) { done = true; open(); } }; Promise.all(pics.map((i) => i.decode().catch(() => {}))).then(once); setTimeout(once, 500);
   }
   bar(title, back = 'title', sub = '') { return `<header class="bar"><button class="back" type="button" ${back === 'resume' ? 'data-do="resume"' : `data-nav="${back}"`} aria-label="Back">${ico('back')}</button><h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ''}</header>`; }
   // Radio-style groups share one handler. cb(key, value)
@@ -95,8 +126,8 @@ export class UI {
     const s = el(`<main><div class="brand"><h1>${wordmark()}</h1><p>Artillery on the floor of a drained sea</p></div>
       <nav class="drum" aria-label="Main menu"><span class="tkx" aria-hidden="true"></span><i class="ptr" aria-hidden="true"></i>${items.map(([id, t, d], i) => `<button type="button" ${id === 'range' ? `data-do="start" data-p='{"mode":"range","opts":{}}'` : `data-nav="${id}"`} ${i ? '' : 'data-first'}><b>${t}</b><small>${esc(d)}</small></button>`).join('')}</nav>
       <div class="also"><button type="button" data-nav="arsenal">${ico('tray')}Arsenal</button><button type="button" data-nav="settings">${ico('wrench')}Settings</button></div></main>`);
-    const ptr = s.querySelector('.ptr'), D = s.querySelector('.drum'), to = (b) => { ptr.style.transform = `translate(${b.offsetLeft}px,${b.offsetTop + b.offsetHeight / 2}px)`; D.querySelectorAll('button').forEach((q) => q.classList.toggle('at', q === b)); };
-    const on = (e) => { const b = e.target.closest('.drum button'); if (b) to(b); }; s.addEventListener('pointerover', on); s.addEventListener('focusin', on); this.ready = () => to(D.querySelector('button')); return s;
+    const ptr = s.querySelector('.ptr'), D = s.querySelector('.drum'), to = (b, still) => { ptr.style.transition = still ? 'none' : ''; ptr.style.transform = `translate(${b.offsetLeft}px,${b.offsetTop + b.offsetHeight / 2}px)`; D.querySelectorAll('button').forEach((q) => q.classList.toggle('at', q === b)); };
+    const on = (e) => { const b = e.target.closest('.drum button'); if (b) to(b); }; s.addEventListener('pointerover', on); s.addEventListener('focusin', on); this.ready = () => to(D.querySelector('button'), true); return s;
   }
 
   _campaign({ done = {}, unlocked = 1, select }) {
@@ -181,8 +212,10 @@ export class UI {
 
   _pause({ objective = '', mode = '' }) {
     const keys = [['Left, Right', 'angle'], ['Up, Down', 'power'], ['A, D', 'move'], ['Q, E', 'shell'], ['Space', 'fire'], ['F', 'faster']];
-    return el(`<main role="dialog" aria-modal="true" aria-label="Paused"><div class="pz"><h1>Paused</h1>${objective ? `<p>${esc(objective)}</p>` : ''}<div class="stack"><button type="button" class="pri" data-first data-do="resume">Resume</button>${mode === 'gauntlet' ? '' : '<button type="button" class="sec" data-do="retry">Restart fight</button>'}<button type="button" class="sec" data-nav="settings">Settings</button><button type="button" class="sec" data-do="quit">Leave fight</button></div>
+    const s = el(`<main role="dialog" aria-modal="true" aria-label="Paused"><div class="pz"><h1>Paused</h1><p class="pq">${esc(objective)}</p><div class="stack"><button type="button" class="pri" data-first data-do="resume">Resume</button>${mode === 'gauntlet' ? '' : '<button type="button" class="sec" data-do="retry">Restart fight</button>'}<button type="button" class="sec" data-nav="settings">Settings</button><button type="button" class="sec lv">Leave fight</button></div><div class="stack ask" hidden><button type="button" class="pri stay">Stay</button><button type="button" class="sec" data-do="quit">Leave</button></div>
       <dl class="keys">${keys.map(([k, t]) => `<div><dt>${k}</dt><dd>${t}</dd></div>`).join('')}</dl></div></main>`);
+    const [a, b] = s.querySelectorAll('.stack'), h = s.querySelector('h1'), q = s.querySelector('.pq'), ask = (on) => { this.act('tap'); a.hidden = on; b.hidden = !on; h.textContent = on ? 'Leave this fight?' : 'Paused'; q.textContent = on ? (mode === 'gauntlet' ? 'Your run is kept. This fight starts again next time.' : mode === 'range' ? 'The proving ground is always open.' : 'What happened in it will be lost.') : objective; (on ? b : a).querySelector('button').focus({ preventScroll: true }); };
+    s.querySelector('.lv').addEventListener('click', () => ask(true)); s.querySelector('.stay').addEventListener('click', () => ask(false)); return s;
   }
 
   _result({ title, won = false, draw = false, mode = '', stars: st, stats = [], text = '', canRetry = true, next = null }) {
@@ -198,7 +231,7 @@ export class UI {
     if (this.name === 'battle') { if (k === 'Escape' && this.hudv.trayOpen) { this.hudv.openTray(false); e.stopImmediatePropagation(); e.preventDefault(); } return; }
     if (k === 'Escape' && this.name !== 'pause') { const b = this.layer.querySelector('.back'); if (b) { e.stopImmediatePropagation(); e.preventDefault(); b.click(); } return; }
     if (!k.startsWith('Arrow')) return; const a = document.activeElement; if (a?.matches?.('input[type=text]') && (k === 'ArrowLeft' || k === 'ArrowRight')) return; if (a?.matches?.('input[type=range]') && (k === 'ArrowLeft' || k === 'ArrowRight')) return;
-    const all = [...this.layer.querySelectorAll('button:not([disabled]),input')].filter((q) => q.offsetParent); if (!all.length) return; e.preventDefault(); if (!all.includes(a)) { (this.layer.querySelector('[data-first]') || all[0]).focus(); return; }
+    const all = [...this.layer.querySelectorAll('button:not([disabled]),input')].filter((q) => q.offsetParent && !q.closest('[inert]')); if (!all.length) return; e.preventDefault(); if (!all.includes(a)) { (this.layer.querySelector('[data-first]') || all[0]).focus(); return; }
     const c = (q) => { const r = q.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, [x, y] = c(a), h = k === 'ArrowLeft' || k === 'ArrowRight', d = k === 'ArrowRight' || k === 'ArrowDown' ? 1 : -1; let best = null, bs = 1e9;
     for (const q of all) { if (q === a) continue; const [u, v] = c(q), m = (h ? u - x : v - y) * d, o = Math.abs(h ? v - y : u - x); if (m < 6) continue; const sc = m + o * 2.4; if (sc < bs) { bs = sc; best = q; } } if (best) { best.focus(); best.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
   }

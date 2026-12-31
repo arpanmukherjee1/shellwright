@@ -75,9 +75,9 @@ export function kitMaterial(ku) {
       .replace('#include <map_fragment>', /* glsl */`
       vec3 an=abs(vOn); vec2 tuv = an.z>.5 ? vOp.xy : an.y>.6 ? vOp.xz : vOp.zy; vec4 mt=texture2D(tMetal, tuv*uDetail+uSeed), mt2=texture2D(tMetal, tuv*uDetail*3.1+uSeed*1.7);
       float paint=step(.45,vMat.z), wear=(vMat.z-paint*.502)*2.55; vec3 wpk=vFogW; vec3 upN=inverseTransformDirection(normalize(vNormal), viewMatrix); float up=upN.y;
-      vec3 alb=vCol.rgb; float rgh=vMat.x, met=vMat.y; float kH=0.;
+      vec3 alb=vCol.rgb; float rgh=vMat.x, met=vMat.y; float kH=0., chipK=0.;
       if(paint>.5){ alb = uTeam*vCol.rgb*2.*mix(.80,1.16,mt.g); float chip=smoothstep(.60,.66, mt.r*.60+mt2.r*.40+wear*.24-.02); float rim=smoothstep(.55,.61, mt.r*.60+mt2.r*.40+wear*.24-.02);
-        vec3 faded=mix(alb, vec3(dot(alb,vec3(.33)))*1.25+.02, smoothstep(.35,.75,mt.g)*.45); alb=mix(faded, alb*.5, smoothstep(.55,.35,mt2.g)*.5); alb=mix(alb, alb*.45+vec3(.03), rim*(1.-chip)); alb=mix(alb, mix(vec3(.17,.15,.14), vec3(.20,.085,.04), smoothstep(.45,.65,mt2.g)), chip); met=mix(met,.75,chip); rgh=mix(rgh+(mt.a-.5)*.25, .5, chip); kH=-chip*.5; }
+        vec3 faded=mix(alb, vec3(dot(alb,vec3(.33)))*1.25+.02, smoothstep(.35,.75,mt.g)*.45); alb=mix(faded, alb*.5, smoothstep(.55,.35,mt2.g)*.5); alb=mix(alb, alb*.45+vec3(.03), rim*(1.-chip)); alb=mix(alb, mix(vec3(.17,.15,.14), vec3(.20,.085,.04), smoothstep(.45,.65,mt2.g)), chip); chipK=chip; met=mix(met,.75,chip); rgh=mix(rgh+(mt.a-.5)*.25, .5, chip); kH=-chip*.5; }
       else { alb*=mix(.72,1.2,mt.g); alb=mix(alb, mix(alb*1.5+.05, vec3(.62), met*.5), wear*smoothstep(.45,.7,mt2.r)*met); float rust=smoothstep(.58,.72,mt.r)*met*(1.-wear*.6)*.8; alb=mix(alb, vec3(.20,.075,.03)*mix(.6,1.3,mt2.g), rust); rgh=mix(rgh+(mt.a-.5)*.25,.9,rust); met*=1.-rust*.8; }
       // grime: rain streaks on vertical faces, dust on ledges and lower parts
       float streak=smoothstep(.5,.72, mt.b)*(1.-abs(up)); alb*=1.-streak*.5; if(vFx.x>3.5&&vFx.x<4.5) alb=uTeam*mix(.8,1.3,mt.g);
@@ -86,22 +86,26 @@ export function kitMaterial(ku) {
       float mud=clamp(uMud*smoothstep(1.7,.9,vOp.y+mt.r*.7),0.,1.); alb=mix(alb,uDust*.35,mud); rgh=mix(rgh,.9,mud); met*=1.-mud;
       if(vFx.x>.5&&vFx.x<1.5){ float s=fract(vFx.y+uTread/.24); float shoe=smoothstep(.02,.12,s)*smoothstep(.98,.86,s); float g=vFx.z<1.5 ? smoothstep(.40,.44,s)*smoothstep(.60,.56,s) : 0.; alb=mix(vec3(.008), alb, shoe)*(1.+g*.7); alb=mix(alb,vec3(.34,.32,.30),g*.55*(1.-dst)); kH=shoe*.8+g; }
       // state: x char/burn, y wet, z frost, w oil
-      float ch=uState.x*smoothstep(.15,.6,mt.g*.6+mt2.r*.4+uState.x*.35); alb=mix(alb, vec3(.022,.019,.018)*mix(.6,1.7,mt2.g), ch*.96); rgh=mix(rgh,.95,ch*.9); met*=1.-ch*.7;
+      float ch=min(uState.x,1.)*smoothstep(.15,.6,mt.g*.6+mt2.r*.4+uState.x*.35); alb=mix(alb, vec3(.034,.026,.021)*mix(.6,1.7,mt.g*.6+mt2.g*.4), ch*.96); rgh=mix(rgh,.95,ch*.9); met*=1.-ch*.7;
       float oilK=uState.w*smoothstep(.62,.42,mt.b*.6+mt.g*.4); alb=mix(alb,vec3(.01,.009,.008),oilK*.93); rgh=mix(rgh,.12,oilK);
       alb*=1.-uState.y*.32; rgh=mix(rgh,rgh*.32,uState.y);
       float fz=uState.z*clamp(smoothstep(.62,.34,mt.r-up*.22+.06)+.12,0.,1.); alb=mix(alb,vec3(.66,.78,.90),fz*.88); rgh=mix(rgh,.38,fz); met*=1.-fz; kH+=fz*.7*mt2.a;
-      if(uRim>0.) alb=mix(alb, uTeam*vCol.rgb*1.7, paint*.45*(1.-uState.x)*(1.-fz)*(1.-oilK));   // paint stays readable under the weathering
+      if(uRim>0.) alb=mix(alb, uTeam*vCol.rgb*1.7, paint*.45*(1.-min(uState.x,1.))*(1.-fz)*(1.-oilK));   // paint stays readable under the weathering
       diffuseColor.rgb=alb;`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=clamp(rgh,.07,1.);').replace('#include <metalnessmap_fragment>', 'float metalnessFactor=met;')
       .replace('#include <normal_fragment_maps>', 'normal=bump(-vViewPosition, normal, kH*.030+mt.a*.006, 1.);')
       .replace('#include <lights_fragment_maps>', AMB('inverseTransformDirection(normal, viewMatrix)'))
-      .replace('#include <aomap_fragment>', `float kAO=vCol.a*mix(.45,1.,smoothstep(-.1,1.0,vOp.y))*mix(.62,1.,smoothstep(-.9,.2,up)); reflectedLight.indirectDiffuse*=kAO; reflectedLight.indirectSpecular*=kAO*mix(.32,1.,met); reflectedLight.directDiffuse+=diffuseColor.rgb*(1.-met*.5)*flashLight(vFogW, upN);
+      .replace('#include <aomap_fragment>', `float kAO=vCol.a*mix(.45,1.,smoothstep(-.1,1.0,vOp.y))*mix(.62,1.,smoothstep(-.9,.2,up)); reflectedLight.indirectDiffuse*=kAO*(1.+.55*uRim*(1.-min(uState.x,1.))); reflectedLight.indirectSpecular*=kAO*mix(.32,1.,met); reflectedLight.directDiffuse+=diffuseColor.rgb*(1.-met*.5)*flashLight(vFogW, upN);
         if(uRim>0.){ // warm edge from the sun's side, cool edge from the sky, so machines separate from land of the same colour
-          vec3 rn=normalize(vNormal); float rf=pow(1.-saturate(dot(rn,normalize(vViewPosition))),2.4); float sg=sign(uKey.x); float warm=saturate(upN.x*sg*.75+upN.y*.55+.1), cool=saturate(-upN.x*sg*.8+.25);
+          vec3 rn=normalize(vNormal); float rf=pow(1.-saturate(dot(rn,normalize(vViewPosition))),2.4); float sg=sign(uKey.x); float warm=saturate(upN.x*sg*.75+upN.y*mix(.55,.2,paint)+.1), cool=saturate(-upN.x*sg*.8+.25);
           vec3 kc=uKeyCol/max(max(uKeyCol.r,uKeyCol.g),max(uKeyCol.b,.01)), cc=mix(uMid/max(max(uMid.r,uMid.g),max(uMid.b,.01)),vec3(.35,.62,1.),.5); float lum=dot(uKeyCol,vec3(.33));
-          totalEmissiveRadiance+=(kc*warm*(.20*rf+.05*wear)+cc*cool*.045*rf)*mix(alb*2.6,vec3(1.),.22+.3*met)*lum*uRim*(vFx.x>3.5&&vFx.x<4.5?.1:1.)*(1.-.7*uState.x); }
+          totalEmissiveRadiance+=(kc*warm*(.46*rf+.07*wear)+cc*cool*.20*rf)*mix(mix(alb*2.6,vec3(1.),.24+.3*met), uTeam*vCol.rgb*4., paint*(1.-chipK))*lum*uRim*(vFx.x>3.5&&vFx.x<4.5?.1:1.)*(1.-.9*min(uState.x,1.)); }
+        if(uRim>0.&&paint>.5){ // paint keeps its hue: less white glare, and bright faces are held back as a whole instead of bleaching channel by channel
+          float pk=paint*(1.-min(uState.x,1.))*(1.-uState.y*.6)*(1.-fz)*(1.-oilK); reflectedLight.directSpecular*=1.-.65*pk; reflectedLight.indirectSpecular*=1.-.6*pk;
+          vec3 pd=reflectedLight.directDiffuse+reflectedLight.indirectDiffuse; float pm=max(pd.r,max(pd.g,pd.b)), pl=.42; if(pm>pl){ float ps=mix(1.,(pl+(pm-pl)*.35)/pm,pk); reflectedLight.directDiffuse*=ps; reflectedLight.indirectDiffuse*=ps; } }
+        totalEmissiveRadiance+=mix(alb,uTeam*vCol.rgb*1.7,.6)*dot(uKeyCol,vec3(.33))*.085*uRim*paint*(1.-min(uState.x,1.));   // a little fill, so paint does not sink into dark rock
         if(vFx.x>3.5&&vFx.x<4.5) totalEmissiveRadiance+=uTeam*dot(uKeyCol,vec3(.33))*.16*(1.-min(uState.x,1.)*.8);
-        totalEmissiveRadiance+=vCol.rgb*vMat.w*5.*uGlow*3.; totalEmissiveRadiance+=vec3(2.4,.45,.05)*smoothstep(.5,.72,mt2.r)*max(uState.x-1.,0.)*3.;`); };
+        totalEmissiveRadiance+=vCol.rgb*vMat.w*5.*uGlow*3.; { float em=smoothstep(.50,.74,mt.r*.65+mt2.r*.35)*max(uState.x-1.,0.)*(1.-smoothstep(1.4,2.4,vOp.y)*.6); totalEmissiveRadiance+=vec3(1.9,.30,.03)*em*em*5.; }`); };
   const dm = new THREE.MeshDepthMaterial({ side: THREE.BackSide }); dm.customProgramCacheKey = () => 'kitD'; dm.onBeforeCompile = s => { Object.assign(s.uniforms, ku); s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aFx; uniform float uTread, uFlag, uTimeK;').replace('#include <begin_vertex>', VPOS); };
   m.userData.depth = dm; return m;
 }

@@ -1,7 +1,7 @@
 // Deterministic battlefield. No DOM, no wall clock, no Math.random. Clonable, so the AI can try shots in it.
 import { BY_ID } from './weapons.js';
 export const G = 20, STEP = 1 / 60, VMAX = 78, TANK = 1.6, MUZZLE = 3.2 * TANK, PIVOT = 2.2 * TANK, FUEL = 14, FLOOR = 1.5;
-const TANK_R = 2.3 * TANK, MID = 1.4 * TANK;
+const TANK_R = 2.3 * TANK, MID = 1.4 * TANK, LIE = .9;
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
 export function rngNext(o) { // mulberry32 on o.rng
@@ -24,6 +24,12 @@ export function makeTerrain(w, biome) {
     if (mesa) { const k = y / mesa, f = Math.floor(k), t = clamp((k - f - .35) / .3, 0, 1); y = (f + t * t * (3 - 2 * t)) * mesa; }
     w.h[i] = Math.max(6, y);
   }
+  // Settle the land: nothing steeper than a machine can stand on (the mean of the lower and upper slope-limited envelopes), then round the edges.
+  const h = w.h, N = w.N, m = LIE * w.dx, lo = h.slice(), hi = h.slice(), r = 5;
+  for (let i = 1; i < N; i++) { lo[i] = Math.min(lo[i], lo[i - 1] + m); hi[i] = Math.max(hi[i], hi[i - 1] - m); }
+  for (let i = N - 2; i >= 0; i--) { lo[i] = Math.min(lo[i], lo[i + 1] + m); hi[i] = Math.max(hi[i], hi[i + 1] - m); }
+  for (let i = 0; i < N; i++) lo[i] = (lo[i] + hi[i]) / 2;
+  for (let i = 0; i < N; i++) { let q = 0, k = 0; for (let j = -r; j <= r; j++) { const g = r + 1 - Math.abs(j); q += lo[clamp(i + j, 0, N - 1)] * g; k += g; } h[i] = q / k; }
 }
 
 export class World {
@@ -45,14 +51,16 @@ export class World {
   ground(x) { const f = clamp(x / this.dx, 0, this.N - 1.001), i = f | 0; return this.h[i] + (this.h[i + 1] - this.h[i]) * (f - i); }
   slope(x, d = 2) { return Math.atan2(this.ground(x + d) - this.ground(x - d), 2 * d); }
 
+  // The tilt of a machine standing at x: a line fitted under the whole length of its tracks.
+  lie(x) { let q = 0; for (let k = 1; k <= 4; k++) q += k * (this.ground(x + k) - this.ground(x - k)); return clamp(Math.atan(q / 60), -.75, .75); }
   addTank(o) {
     const x = o.x, c = Math.round(x / this.dx), r = 14, y = this.h[clamp(c, 0, this.N - 1)]; // level a pad so nobody spawns on a cliff
     for (let i = Math.max(0, c - r * 2); i <= Math.min(this.N - 1, c + r * 2); i++) { const t = clamp(2 - Math.abs(i - c) / r, 0, 1); this.h[i] += (y - this.h[i]) * t * t * (3 - 2 * t); }
     this.h0.set(this.h);
-    const t = { id: this.tanks.length, team: this.tanks.length, name: 'Tank', color: '#c98b3c', style: 'wren', aim: x < this.W / 2 ? .9 : Math.PI - .9, power: 60, hp: 200, maxHp: 200, shield: 0, fuel: FUEL, maxFuel: FUEL, dead: false, vx: 0, vy: 0, fallFrom: null, dealt: 0, ...o, y: this.ground(x), tilt: this.slope(x), status: { wet: 0, chill: 0, oil: 0, burn: 0, stuck: 0, ...(o.status || {}) } };
+    const t = { id: this.tanks.length, team: this.tanks.length, name: 'Tank', color: '#c98b3c', style: 'wren', aim: x < this.W / 2 ? .9 : Math.PI - .9, power: 60, hp: 200, maxHp: 200, shield: 0, fuel: FUEL, maxFuel: FUEL, dead: false, vx: 0, vy: 0, fallFrom: null, dealt: 0, ...o, y: this.ground(x), tilt: this.lie(x), status: { wet: 0, chill: 0, oil: 0, burn: 0, stuck: 0, ...(o.status || {}) } };
     this.tanks.push(t); return t;
   }
-  muzzle(t, aim = t.aim) { return [t.x + Math.cos(aim) * MUZZLE, t.y + PIVOT + Math.sin(aim) * MUZZLE]; }
+  muzzle(t, aim = t.aim) { return [t.x - Math.sin(t.tilt) * PIVOT + Math.cos(aim) * MUZZLE, t.y + Math.cos(t.tilt) * PIVOT + Math.sin(aim) * MUZZLE]; }
 
   // ---- firing ----
   resolve(id) { return id === 'echo' ? (this.last === 'echo' ? 'ramrod' : this.last) : id; }
@@ -87,7 +95,7 @@ export class World {
     for (const e of hit) switch (e.e) {
       case 'blast': this.blast(x, y, c.grow ? { ...e, r: e.r * (1 + c.grow * .7), d: e.d * (1 + c.grow) } : e, own); break;
       case 'patch': this.addPatch(e.type, x, e.w, e.turns, own); break;
-      case 'raise': this.raise(x, e.w, e.h, e.steep, e.stick, own); break;
+      case 'raise': this.raise(x, e.w, e.h, e.steep, e.stick, own, e.ice); break;
       case 'field': this.addField(e.type, x, e.lift ? Math.max(y, this.ground(x)) + e.lift : y, e.r, e.turns, own); break;
       case 'prop': this.props.push({ id: this.nid++, type: e.type, x, y: this.ground(x), turns: e.turns, owner: own, n: 0 }); this.emit({ t: 'prop', type: e.type, x, y: this.ground(x) }); break;
       case 'burst': for (let i = 0; i < e.n; i++) { const k = (i + .5) / e.n, a = Math.PI * (.5 + (k - .5) * (e.up ? .75 : 1)) + (this.rand() - .5) * .15, v = e.v * (.75 + this.rand() * .5); this.spawn(e.shot, x, Math.max(y, this.ground(x)) + 1, Math.cos(a) * v, Math.sin(a) * v, own); } this.emit({ t: 'split', x, y }); break;
@@ -97,7 +105,7 @@ export class World {
       case 'storm': for (let i = 0; i < e.n; i++) this.queue.push({ at: this.time + .6 + i * e.gap, a: 'bolt', x: clamp(x + (i ? (this.rand() - .5) * 2 * e.w : 0), 0, this.W), r: e.r, d: e.d, owner: own }); break;
       case 'arc': { let px = x, py = y; const seen = []; for (let k = 0; k < 3; k++) { let b = null, bd = e.r; for (const t of this.tanks) { if (t.dead || seen.includes(t) || t.id === own) continue; const r = t.status.wet ? e.r * 1.8 : e.r, d = Math.hypot(t.x - px, t.y + MID - py); if (d < r && d < bd * (t.status.wet ? 1.8 : 1)) { b = t; bd = d; } } if (!b) break; seen.push(b); this.emit({ t: 'bolt', x0: px, y0: py, x1: b.x, y1: b.y + MID }); this.hurt(b, e.d, own, 'volt'); px = b.x; py = b.y + MID; } break; }
       case 'emp': for (const t of this.tanks) if (!t.dead && Math.abs(t.x - x) < e.r && t.shield) { t.shield = 0; this.emit({ t: 'status', tank: t.id, kind: 'blackout' }); } this.fields = this.fields.filter(f => Math.abs(f.x - x) > e.r + f.r); this.props = this.props.filter(p => Math.abs(p.x - x) > e.r); break;
-      case 'quake': this.emit({ t: 'shake', mag: 2.2 }); this.quake(x, e.w); for (const t of this.tanks) { const d = Math.abs(t.x - x); if (!t.dead && d < e.w && t.fallFrom === null) this.hurt(t, e.d * (1 - .6 * d / e.w) * (t.id === own ? .5 : 1), own, 'earth'); } break;
+      case 'quake': this.emit({ t: 'shake', mag: 2.2, x, w: e.w }); this.quake(x, e.w); for (const t of this.tanks) { const d = Math.abs(t.x - x); if (!t.dead && d < e.w && t.fallFrom === null) this.hurt(t, e.d * (1 - .6 * d / e.w) * (t.id === own ? .5 : 1), own, 'earth'); } break;
       case 'fault': for (let i = 0; i < e.n; i++) this.queue.push({ at: this.time + i * e.gap, a: 'hit', follow: 1, x: x + dir * i * e.step, y, owner: own, hit: [{ e: 'blast', kind: 'earth', r: e.r, d: e.d }] }); break;
       case 'pull': this.emit({ t: 'field', type: 'well', x, y: y + 3, r: e.r }); for (const t of this.tanks) { const d = x - t.x; if (!t.dead && Math.abs(d) < e.r) t.vx += Math.sign(d) * Math.min(e.v, Math.abs(d) * 2.4); } break;
       case 'later': this.queue.push({ at: this.time + e.t, a: 'hit', follow: 1, hit: e.hit, x, y, owner: own }); break;
@@ -129,7 +137,7 @@ export class World {
     if (name) this.emit({ t: 'combo', name, x: t.x, y: t.y + 5 });
     d = Math.min(Math.round(d), 150); const s = Math.min(t.shield, d); t.shield -= s; t.hp = Math.max(0, t.hp - (d - s)); this.hot = 0;
     const done = was - t.hp - t.shield; if (own >= 0 && this.tanks[own] && this.tanks[own].team !== t.team) this.tanks[own].dealt += done;
-    this.emit({ t: 'hit', tank: t.id, dmg: d, x: t.x, y: t.y + 3, combo: name, by: own });
+    this.emit({ t: 'hit', tank: t.id, dmg: d, done, x: t.x, y: t.y + 3, combo: name, by: own });
     if (t.hp <= 0) { t.dead = true; this.emit({ t: 'death', tank: t.id, x: t.x, y: t.y }); this.carve(t.x, t.y + 1, 4.5); }
     return done;
   }
@@ -156,10 +164,10 @@ export class World {
     for (let i = a; i <= b; i++) { const s = Math.sqrt(Math.max(0, r * r - (i * this.dx - x) ** 2)), lo = y - s, h = this.h[i]; if (h <= lo) continue; this.h[i] = Math.max(FLOOR, h > y + s ? h - 2 * s : lo); any = true; }
     if (any) this.emit({ t: 'terrain', x0: a * this.dx, x1: b * this.dx, x, y, r });
   }
-  raise(x, w, h, steep, stick, own) {
+  raise(x, w, h, steep, stick, own, ice) {
     const R = w * (steep ? 1.5 : 1.8), a = Math.max(0, Math.ceil((x - R) / this.dx)), b = Math.min(this.N - 1, Math.floor((x + R) / this.dx));
     for (let i = a; i <= b; i++) { const d = Math.abs(i * this.dx - x) / R, k = steep ? clamp((1 - d) * 2.4, 0, 1) : (1 + Math.cos(Math.PI * d)) / 2; this.h[i] = Math.min(72, this.h[i] + h * k * k * (3 - 2 * k)); }
-    this.hot = 0; this.emit({ t: 'terrain', x0: a * this.dx, x1: b * this.dx, x, y: this.ground(x), r: R }); this.emit({ t: 'explode', x, y: this.ground(x), r: w, kind: 'earth' });
+    this.hot = 0; this.emit({ t: 'terrain', x0: a * this.dx, x1: b * this.dx, x, y: this.ground(x), r: R }); this.emit({ t: 'raise', x, y: this.ground(x), w: R, h, steep, ice });
     for (const t of this.tanks) if (!t.dead && Math.abs(t.x - x) < R) { t.y = this.ground(t.x); if (stick) { t.status.stuck = 2; this.emit({ t: 'status', tank: t.id, kind: 'stuck' }); } }
   }
   quake(x, w) { // slump: smooth the ground and drop loose peaks
@@ -183,7 +191,7 @@ export class World {
   stepShot(s) {
     const d = s.def, dt = STEP; s.age += dt;
     if (s.roll) return this.stepRoll(s);
-    if (s.drill > 0) { const v = 26; s.x += Math.cos(s.da) * v * dt; s.y += Math.sin(s.da) * v * dt; s.drill -= v * dt; if ((s.trailT += dt) > .12) { s.trailT = 0; this.emit({ t: 'bounce', x: s.x, y: this.ground(s.x) }); } if (s.drill <= 0 || s.y > this.ground(s.x) + .5 || s.y < FLOOR || this.touch(s)) this.end(s); return; }
+    if (s.drill > 0) { const v = 26; s.x += Math.cos(s.da) * v * dt; s.y += Math.sin(s.da) * v * dt; s.drill -= v * dt; if ((s.trailT += dt) > .12) { s.trailT = 0; this.emit({ t: 'bounce', x: s.x, y: this.ground(s.x), drill: 1 }); } if (s.drill <= 0 || s.y > this.ground(s.x) + .5 || s.y < FLOOR || this.touch(s)) this.end(s); return; }
     this.accel(s, ACC); const up = s.vy > 0;
     if (d.home && (!d.homeAfterApex || !up)) { let b = null, bd = 70; for (const t of this.tanks) { const q = Math.hypot(t.x - s.x, t.y - s.y); if (!t.dead && t.team !== this.tanks[s.owner].team && q < bd) { b = t; bd = q; } } if (b && s.age > .4) { ACC[0] += (b.x - s.x) / bd * d.home; ACC[1] += (b.y + MID - s.y) / bd * d.home * .5; } }
     s.vx += ACC[0] * dt; s.vy += ACC[1] * dt; s.x += s.vx * dt; s.y += s.vy * dt;
@@ -216,7 +224,7 @@ export class World {
     const g = this.ground(t.x);
     if (t.y > g + .12) { if (t.fallFrom === null) t.fallFrom = t.y; t.vy -= G * dt; t.y += t.vy * dt; t.fallFrom = Math.max(t.fallFrom, t.y); busy = true; }
     if (t.y <= g + .12 && !(t.vy > 0 && t.y > g)) { const f = t.fallFrom === null ? 0 : t.fallFrom - g; t.y = g; t.vy = 0; t.fallFrom = null; if (f > 3.5) this.hurt(t, Math.min(45, (f - 3.5) * 3), -1, 'fall'); }
-    const q = this.slope(t.x); t.tilt += (q - t.tilt) * .25;
+    t.tilt += clamp((this.lie(t.x) - t.tilt) * .16, -.03, .03);
     return busy;
   }
   drive(t, dir) { // one step of the player's or AI's tracks

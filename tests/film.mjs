@@ -6,7 +6,7 @@ const act = (n, d = {}) => `__game.act(${JSON.stringify(n)},${JSON.stringify(d)}
 const duel = (o = {}) => act('start', { mode: 'duel', opts: { gunner: 'brasso', skill: 1, biome: 'rust', ...o } }) + act('pick', { id: 1 });
 const range = w => act('start', { mode: 'range', opts: { weapon: w } });
 const aimed = `(async()=>{const {Gunner}=await import('./sim/ai.js'),{GUNNERS}=await import('./sim/content.js');const m=__game.match,g=new Gunner(GUNNERS[4],1,7),w=m.player(0).weapon,it=g.think(m.world,0,[{id:w,n:9}]);let s;do s=it.next();while(!s.done);const t=m.tank(0);t.aim=s.value.aim;t.power=s.value.power;__game.act('nudge',{});})()`;
-const hurt = `(()=>{for(const t of __game.match.world.tanks)if(t.team)t.hp=1})()`, go = act('fire');
+const hurt = `(()=>{for(const t of __game.match.world.tanks)if(t.team)t.hp=1})()`, sure = `(()=>{const m=__game.match,a=m.tank(0),w=m.world;for(let p=30;p<=100;p++)for(let d=25;d<80;d+=3){const r=w.trace(0,d*Math.PI/180,p,m.WD||__game.WEAPONS.find(q=>q.id==='ramrod').shot,{every:5,max:1200});if(Math.hypot(r.x-m.tank(1).x,r.y-m.tank(1).y-2)<3){a.aim=d*Math.PI/180;a.power=p;__game.act('nudge',{});return}}console.error('no line')})()`, go = act('fire');
 // clip: [before film (real time), frames, {frame: script}]
 const shell = w => [range(w), 300, { 4: aimed, 12: go }];
 const CLIPS = {
@@ -16,9 +16,9 @@ const CLIPS = {
   zoom: [duel(), 330, { 1: act('fire') + act('fire'), 130: '__game.view.zoomBy(.6)', 170: '__game.view.zoomBy(3)', 230: '__game.view.zoomBy(.3)', 280: '__game.view.zoomBy(1.8)' }, 5200],
   aim: [duel(), 200, { 1: act('aim', { angle: 20, power: 40 }), 30: act('aim', { angle: 75, power: 90 }), 70: act('aim', { angle: 45, power: 60 }), 100: act('move', { dir: 1 }), 150: act('move', { dir: 0 }), 155: act('move', { dir: -1 }), 190: act('move', { dir: 0 }) }, 5200],
   turn: [duel(), 900, { 1: aimed, 8: go }, 5200],
-  kill: [duel(), 560, { 1: aimed, 4: hurt, 8: go }, 5200],
+  kill: [duel(), 560, { 1: sure, 4: hurt, 8: go }, 5200],
   story: ['', 420, { 1: act('mission', { i: 0 }) }],
-  result: [duel(), 620, { 1: aimed, 4: hurt, 8: go + act('ff', { on: true }) }, 5200],
+  result: [duel(), 620, { 1: sure, 4: hurt, 8: go + act('ff', { on: true }) }, 5200],
   crossfire: [act('start', { mode: 'crossfire', opts: { gunner: 'vesper', skill: 1, biome: 'drown' } }) + act('pick', { id: 1 }), 520, { 1: aimed, 8: go }, 5200],
 };
 const names = clip === 'all' ? Object.keys(CLIPS) : clip.split(',');

@@ -36,10 +36,11 @@ export class Trails {
       vec3 fire(float x){ return vec3(5.2,1.35,.12)*pow(x,1.2) + vec3(2.2,2.6,1.1)*pow(max(x-.55,0.)*2.2,2.) + vec3(.6,.04,.0)*smoothstep(0.,.3,x); }
       void main(){
         if(vU.w > 9.5){ float r=max(0.,1.-length(vU.xy)); r*=r; gl_FragColor=vec4(vE.rgb*(r*.30+r*r*r*1.5),0.); return; }
-        float s=abs(vU.x), age=vU.z, n=texture2D(tNoise, vec2(vU.y*.030, vU.x*.10+.37)).r, m=texture2D(tNoise, vec2(vU.y*.085, vU.x*.22+.71)).g;
+        float s=abs(vU.x), age=vU.z, rag=smoothstep(.01,.20,age), n=texture2D(tNoise, vec2(vU.y*.055, vU.x*.07+.37)).r, m=texture2D(tNoise, vec2(vU.y*.16+age*.06, vU.x*.17+.71)).r;
+        float x=vU.x+(n-.5)*1.5*rag; s=min(1.,max(abs(x),s*s));   // the column wanders inside its ribbon
         // smoke: solid line at the shell, softly ragged with age
-        float q=(1.-s) - ((n-.5)*1.1+(m-.5)*.5)*smoothstep(0.,.5,age); float body=smoothstep(.0,.38+.42*age,q); float up=vC.a<0.?0.:1.;
-        vec3 smoke=vC.rgb*(uKeyCol*.20*(.55+.65*vU.x*up)+uAmb*(.85+.35*vU.x*up)); float al=clamp(abs(vC.a)*body,0.,1.); vec3 col=smoke*al; float core=1.-s, h=max(vE.a,0.);   // clamped here, not per vertex, or the light would jump whenever a path point is added
+        float q=(1.-s) - ((m-.42)*1.5+(n-.5)*.5)*rag; float body=smoothstep(.0,.45+.4*age,q)*smoothstep(1.,.8,abs(vU.x))*mix(1.,clamp(.35+1.5*(m-.12),.3,1.25),rag); float up=vC.a<0.?0.:1.;
+        vec3 smoke=vC.rgb*(uKeyCol*.20*(.55+.65*x*up)+uAmb*(.85+.35*x*up))*mix(1.,.62+.8*m,rag); float al=clamp(abs(vC.a)*body,0.,1.); vec3 col=smoke*al; float core=1.-s, h=max(vE.a,0.);   // clamped here, not per vertex, or the light would jump whenever a path point is added
        
         if(vU.w<.5) col+=vE.rgb*h*h*smoothstep(.15,.9,core);
         else if(vU.w<1.5){ float f=texture2D(tNoise, vec2(vU.y*.050+uTime*.55, vU.x*.20+.13)).r; float x=smoothstep(0.,.75,core)*(.30+.72*h) - (f-.36)*(1.7*(1.-h)+.35*smoothstep(1.,.8,h)) - (1.-h)*.34; x=clamp(x,0.,1.)*smoothstep(0.,.18,h); col+=fire(x); al=max(al,smoothstep(.02,.4,x)*.88); }
@@ -47,17 +48,17 @@ export class Trails {
         else { col+=vE.rgb*(core*core*.55*h + smoothstep(.62,.95,core)*1.0*h*h); }
         gl_FragColor=vec4(col,al);
       }` });
-    this.mesh = new THREE.Mesh(g, this.mat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 81; this.mesh.visible = false;
+    this.mesh = new THREE.Mesh(g, this.mat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 79; this.mesh.visible = false;
     this.free = Array.from({ length: RMAX }, () => ({ p: new Float32Array(P * 4) })); this.live = new Map(); this.old = [];
   }
-  _end(id) { const r = this.live.get(id); if (r) { this.live.delete(id); this.old.push(r); } }
+  _end(id) { const r = this.live.get(id); if (r) { this.live.delete(id); r.te = this.t; this.old.push(r); } }
   _add(r, x, y, t, d) { const k = r.i * 4, p = r.p; p[k] = x; p[k + 1] = y; p[k + 2] = t; p[k + 3] = d; r.i = (r.i + 1) % P; if (r.n < P) r.n++; r.lx = x; r.ly = y; r.d = d; }
   // shots: list with .px/.py drawn position; k: line width in world units that keeps a ribbon visible at any zoom
-  update(world, dt, k, pos) {
+  update(world, dt, k, pos, kt = k) {
     const t = this.t = (this.t || 0) + dt, A = this.a; for (const r of this.live.values()) r.seen = false;
     for (const o of world.shots) {
       const L = LOOK[o.look] || LOOK.shell, q = pos(o); let r = this.live.get(o.id); if (r && Math.hypot(q.x - r.hx, q.y - r.hy) > 24) { this._end(o.id); r = null; }
-      if (!r) { r = this.free.pop() || (this.old.length ? this.old.shift() : null); if (!r) continue; r.n = r.i = 0; r.L = L; r.sz = Math.min(2, Math.max(.62, o.size || 1)); this.live.set(o.id, r); this._add(r, q.x, q.y, t, (o.id * 7.3) % 40); }
+      if (!r) { r = this.free.pop() || (this.old.length ? this.old.shift() : null); if (!r) continue; r.n = r.i = 0; r.te = -1; r.L = L; r.sz = Math.min(2, Math.max(.62, o.size || 1)); this.live.set(o.id, r); this._add(r, q.x, q.y, t, (o.id * 7.3) % 40); }
       const sp = Math.hypot(o.vx, o.vy); r.seen = true; r.L = L; r.hx = q.x; r.hy = q.y; r.ht = t; r.a = q.a; if (Math.hypot(q.x - r.lx, q.y - r.ly) > Math.max(.9, sp * L.life / (P - 8))) this._add(r, q.x, q.y, t, r.d + Math.hypot(q.x - r.lx, q.y - r.ly));
     }
     for (const [id, r] of this.live) if (!r.seen) this._end(id);
@@ -66,10 +67,11 @@ export class Trails {
     const strip = (r, live) => {
       const L = r.L, p = r.p; let m = 0; if (live || r.hx != null) { X[0] = r.hx; X[1] = r.hy; X[2] = r.ht; X[3] = r.d + Math.hypot(r.hx - r.lx, r.hy - r.ly); m = 1; }
       for (let j = 1; j <= r.n; j++) { const q = ((r.i - j + P) % P) * 4; if (m === 1 && Math.hypot(p[q] - X[0], p[q + 1] - X[1]) < .02) continue; const o = m * 4; X[o] = p[q]; X[o + 1] = p[q + 1]; X[o + 2] = p[q + 2]; X[o + 3] = p[q + 3]; m++; if (t - p[q + 2] > L.life) break; }
-      if (m < 2) return t - X[2] < L.life; const W = k * r.sz, c = L.c; let ox = 0, oy = 0, po = -1;
+      if (m < 2) return t - X[2] < L.life; const te = r.te >= 0 ? Math.min(1, (t - r.te) / .28) : -1, cut = te * 16 + 2, W = kt * r.sz, c = L.c; let ox = 0, oy = 0, po = -1;
       for (let j = 0; j < m; j++) {
         const o = j * 4, a = Math.max(j - 1, 0) * 4, b = Math.min(j + 1, m - 1) * 4; let tx = X[a] - X[b], ty = X[a + 1] - X[b + 1]; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l; if (j && tx * ox + ty * oy < -.2) { tx = ox; ty = oy; } ox = tx; oy = ty;
-        const age = t - X[o + 2], u = Math.min(1, age / L.life), w = (L.w0 + (L.w1 - L.w0) * Math.sqrt(u)) * W, up = tx >= 0 ? 1 : -1, nx = -ty * w * up, ny = tx * w * up, x = X[o] + wind * age * u, y = X[o + 1] + .35 * age * u, f = 1 - u, al = L.a * f * Math.min(1, f * 1.6), h = L.h ? 1 - age / L.h : 0, v0 = (n * 4) * F;
+        const e = te < 0 ? 1 : Math.min(1, (X[3] - X[o + 3]) / cut), end = te < 0 ? 1 : e * e * (3 - 2 * e) * (1 - te * .45);   // shell gone: the tip dissolves back along the path
+        const age = Math.max(0, t - X[o + 2]), u = Math.min(1, age / L.life), w = (L.w0 + (L.w1 - L.w0) * Math.sqrt(u)) * W * (.35 + .65 * end), up = tx >= 0 ? 1 : -1, nx = -ty * w * up, ny = tx * w * up, x = X[o] + wind * age * u, y = X[o + 1] + .35 * age * u, f = 1 - u, al = L.a * f * Math.min(1, f * 1.6) * end, h = L.h ? (1 - age / L.h) * end : 0, v0 = (n * 4) * F;
         if (j && n < QMAX - RMAX) { V(v0 + F * 2, x + nx, y + ny, 1, X[o + 3], u, L.st, c[0], c[1], c[2], al, L.e, h); V(v0 + F * 3, x - nx, y - ny, -1, X[o + 3], u, L.st, c[0], c[1], c[2], al, L.e, h); n++; }
         if (j < m - 1 && n < QMAX - RMAX) { const q = n * 4 * F; V(q, x + nx, y + ny, 1, X[o + 3], u, L.st, c[0], c[1], c[2], al, L.e, h); V(q + F, x - nx, y - ny, -1, X[o + 3], u, L.st, c[0], c[1], c[2], al, L.e, h); } po = o;
       }

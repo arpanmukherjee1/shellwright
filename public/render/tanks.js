@@ -98,24 +98,45 @@ export class TankView {
   constructor(t, world, tex, dust) {
     this.id = t.id; this.u = kitUniforms(tex, dust); this.u.uSeed.value = (t.id * .37 + .11) % 1; this.u.uDustK.value = .38; this.u.uRim.value = 1; this.mat = kitMaterial(this.u); this.style = t.style;
     const g = styleGeo(t.style), M = geo => { const m = kitMesh(geo, this.mat); m.castShadow = m.receiveShadow = true; return m; };
-    this.root = new THREE.Group(); this.hull = M(g.hull); this.turret = new THREE.Group(); this.tm = M(g.turret); this.barrel = M(g.barrel); this.turret.add(this.tm, this.barrel); this.root.add(this.hull, this.turret); this.turret.position.y = 2.2;
-    const c = new THREE.Color(t.color), hsl = {}; c.getHSL(hsl); c.setHSL(hsl.h, Math.min(.82, hsl.s * 1.15), THREE.MathUtils.clamp(hsl.l * .86, .27, .45)); this.u.uTeam.value.copy(c); this.color = new THREE.Color(t.color).getHSL(hsl) && new THREE.Color().setHSL(hsl.h, Math.min(1, hsl.s * 1.25), Math.max(.55, hsl.l));
+    this.root = new THREE.Group(); this.hull = M(g.hull); this.turret = new THREE.Group(); this.tm = M(g.turret); this.barrel = M(g.barrel); this.turret.add(this.tm, this.barrel); this.body = new THREE.Group(); this.body.add(this.hull, this.turret); this.root.add(this.body); this.turret.position.y = 2.2; this.elv = 0; this.jump = 0; this.tY = null; this.tx = null; this.ty = 0;
+    const c = new THREE.Color(t.color), hsl = {}; c.getHSL(hsl); c.setHSL(hsl.h, Math.min(.86, hsl.s * 1.2), THREE.MathUtils.clamp(hsl.l * .98, .34, .52)); this.u.uTeam.value.copy(c); this.color = new THREE.Color(t.color).getHSL(hsl) && new THREE.Color().setHSL(hsl.h, Math.min(1, hsl.s * 1.25), Math.max(.55, hsl.l));
     let ex = 0, en = 0; for (const o of world.tanks) if (o.team !== t.team) { ex += o.x; en++; } this.face = en ? (ex / en >= t.x ? 1 : -1) : Math.cos(t.aim) >= 0 ? 1 : -1;
     this.x = t.x; this.y = t.y; this.tilt = t.tilt; this.yaw = Math.cos(t.aim) >= 0 ? 0 : PI; this.el = .5; this.rec = 0; this.kick = 0; this.kv = 0; this.state = [0, 0, 0, 0]; this.dead = false; this.fly = null; this.heat = 0; this.acc = 0; this.scale = TANK; this.sink = 0;
     if (t.dead) this.die(true);
   }
-  die(quiet) { this.dead = true; this.heat = quiet ? 0 : 1; if (!quiet) this.fly = { vx: (Math.random() - .5) * 5, vy: 9 + Math.random() * 4, w: (Math.random() - .5) * 7, wx: (Math.random() - .5) * 5, x: 0, y: 2.2, a: 0, b: 0 }; else { this.turret.position.set(-1.2 * this.face, 1.5, .2); this.turret.rotation.z = .35; } this.tm.position.y = 0; }
+  // The turret leaves the hull: from here on it lives in world metres and comes to rest on the ground beside the wreck, on its ring or on its roof.
+  die(quiet) {
+    this.dead = true; this.heat = quiet ? 0 : 1; const s = this.scale, h = 2.2 * s, dir = this.face, x = this.x - Math.sin(this.tilt) * h, y = this.y + Math.cos(this.tilt) * h, k = Math.random();
+    this.root.add(this.turret); this.turret.scale.setScalar(s); this.tm.position.y = 0; this.fly = { x, y, z: 0, a: this.yaw > 1.57 ? -this.tilt : this.tilt, b: 0, vx: dir * (3.7 + k * .8), vy: 11 + Math.random() * 2, vz: .9 + Math.random() * .5, w: (k < .5 ? -1 : 1) * (2.6 + Math.random() * 1.6), wb: (Math.random() - .5) * 3, down: 0 };
+    if (quiet) Object.assign(this.fly, { x: this.x + dir * 6.6, y: -1e9, z: 2, vx: 0, vy: 0, vz: 0, w: 0, wb: 0, a: .1, down: 9 });
+  }
+  _toss(dt, T) {
+    const f = this.fly, s = this.scale, g = T.groundAt(f.x, f.z), flip = this.yaw > 1.57 ? -1 : 1, slope = Math.atan2(T.groundAt(f.x + 1.5, f.z) - T.groundAt(f.x - 1.5, f.z), 3) * flip, turn = Math.round((f.a - slope) / PI), up = turn % 2 === 0, rest = g + (up ? .74 : .62) * s;
+    if (f.down < 2) { f.vy -= 15 * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.z = Math.min(2.6, f.z + f.vz * dt); f.a += f.w * dt; f.b += f.wb * dt;
+      if (f.y < rest && f.vy < 0) { f.y = rest; f.down++; f.vy = f.down < 2 ? -f.vy * .26 : 0; f.vx *= .45; f.vz *= .4; f.w *= .5; f.wb *= .3; } }
+    else { const k = 1 - Math.exp(-6 * dt); f.x += f.vx * dt; f.vx *= Math.exp(-5 * dt); f.w *= Math.exp(-7 * dt); f.a += f.w * dt + (slope + turn * PI - f.a) * k; f.b += (Math.round(f.b / (2 * PI)) * 2 * PI - f.b) * k; if (f.y < rest) f.y = f.y < -1e8 ? rest : f.y + (rest - f.y) * (1 - Math.exp(-14 * dt)); else { f.vy -= 15 * dt; f.y = Math.max(rest, f.y + f.vy * dt); } if (f.y <= rest) f.vy = 0; f.still = Math.abs(f.vx) + Math.abs(f.w) + Math.abs(slope + turn * PI - f.a) < .02; }
+    this.turret.position.set(f.x, f.y, f.z); this.turret.rotation.set(f.b, this.yaw, f.a); this.barrel.position.set(0, 0, 0); this.barrel.rotation.z = damp(this.barrel.rotation.z, up ? .02 : -.02, 3, dt); this.tx = f.x; this.ty = g;
+  }
   fire() { this.rec = 1; this.kv += 1.5; }
   hit(m = 1) { this.kv += (Math.random() < .5 ? -1 : 1) * 1.6 * m; }
-  update(t, dt, wind, scale) {
-    const s = this.scale, dx = t.x - this.x; if (Math.abs(dx) > 12) { this.x = t.x; this.y = t.y; } else { this.x = damp(this.x, t.x, 22, dt); this.u.uTread.value += dx * (1 - Math.exp(-22 * dt)) * this.face / s; }
-    this.y = Math.abs(t.y - this.y) > 14 ? t.y : damp(this.y, t.y, t.y < this.y ? 16 : 24, dt); let dt2 = t.tilt - this.tilt; this.tilt += dt2 * (1 - Math.exp(-9 * dt));
+  // Root height at which the tracks rest on the land: held up by the highest contact, pressed a little into soft ground so hollows close.
+  _seat(T) { const s = this.scale, c = Math.cos(this.tilt), n = Math.sin(this.tilt); let m = -1e9, a = 0; for (let i = -4; i <= 4; i++) { const l = i * .57 * s, y = T.hv(this.x + l * c) - l * n; if (y > m) m = y; a += y; } return m - Math.min((m - a / 9) * .55, .42); }
+  update(t, dt, wind, T) {
+    const s = this.scale, dx = t.x - this.x; if (Math.abs(dx) > 12) { this.x = t.x; this.tY = null; } else { const k = 1 - Math.exp(-22 * dt); this.x += dx * k; this.u.uTread.value += dx * k * this.face / s; }
+    const turn = Math.max(-1.6 * dt, Math.min(1.6 * dt, (t.tilt - this.tilt) * (1 - Math.exp(-12 * dt)))); this.tilt = this.tY === null ? t.tilt : this.tilt + turn;
+    // height above ground comes from the rules, the ground contact from the drawn land; a sudden step in the land is eased out
+    // on a rising wall the hull stays on its highest contact, however steep the edge, and lets go of that slowly afterwards
+    this.lift = T.gk > 0 ? 12 : 2.2 + ((this.lift ?? 2.2) - 2.2) * Math.exp(-2 * dt);
+    const g = T.hv(this.x), air = Math.max(0, t.y - T.h(t.x)), Y = g + air + Math.max(-.5, Math.min(this.lift, this._seat(T) - g)) * Math.max(0, 1 - air / 1.5); if (this.tY !== null) { const d = Y - this.tY; if (!(T.gk > 0) && (d > .45 || d < -1.2)) this.jump -= d; } this.tY = Y; this.jump *= Math.exp(-13 * dt); if (Math.abs(this.jump) > 14) this.jump = 0; this.y = Y + this.jump;
     this.kv += (-this.kick * 90 - this.kv * 9) * dt; this.kick += this.kv * dt; this.rec = damp(this.rec, 0, 5, dt); if (this.rec < .002) this.rec = 0;
-    const r = this.root; r.position.set(this.x, this.y - .05 * s, 0); r.scale.setScalar(s); r.rotation.z = this.tilt;
+    const r = this.body; r.position.set(this.x, this.y - .05 * s, 0); r.scale.setScalar(s); r.rotation.z = this.tilt;
     this.hull.rotation.set(0, (this.face > 0 ? 0 : PI) - .17, -this.kick * .10 * (this.face > 0 ? -1 : 1));
-    if (this.fly) { const f = this.fly; f.vy -= 14 * dt; f.x += f.vx * dt / s; f.y += f.vy * dt / s; f.a += f.w * dt; f.b += f.wx * dt; const rest = .75; if (f.y < rest && f.vy < 0) { f.y = rest; f.vy *= -.25; f.vx *= .5; f.w *= .35; f.wx *= .35; if (Math.abs(f.vy) < .8) this.fly = null; } this.turret.position.set(f.x, f.y, .5); this.turret.rotation.set(f.b * .3, this.yaw + f.b * .4, f.a); }
-    else if (!this.dead) { const right = Math.cos(t.aim) >= 0, ty = right ? 0 : PI; this.yaw = damp(this.yaw, ty, 9, dt); const el = right ? Math.atan2(Math.sin(t.aim), Math.cos(t.aim)) - this.tilt : PI - Math.atan2(Math.sin(t.aim), Math.cos(t.aim)) + this.tilt; const e2 = right || t.aim >= 0 ? el : el - PI * 2; this.el = damp(this.el, e2, 13, dt); this.turret.position.set(-this.rec * .05, 2.2, 0); this.turret.rotation.set(0, this.yaw, 0); this.barrel.rotation.z = this.el; const k = this.rec * this.rec * .75; this.barrel.position.set(-Math.cos(this.el) * k, -Math.sin(this.el) * k, 0); this.turret.rotation.z = this.kick * .03; }
-    else this.barrel.rotation.z = damp(this.barrel.rotation.z, -.12, 3, dt);
+    if (this.dead) this._toss(dt, T);
+    else {
+      const right = Math.cos(t.aim) >= 0, ty = right ? 0 : PI; this.yaw = damp(this.yaw, ty, 9, dt); const el = right ? Math.atan2(Math.sin(t.aim), Math.cos(t.aim)) - this.tilt : PI - Math.atan2(Math.sin(t.aim), Math.cos(t.aim)) + this.tilt, e2 = right || t.aim >= 0 ? el : el - PI * 2;
+      const w = 19, q = this.el - e2, m = (this.elv + w * q) * dt, e = Math.exp(-w * dt); this.elv = (this.elv - w * m) * e; this.el = e2 + (q + m) * e;   // critically damped: the gun gathers speed and slows, never jerks
+      this.turret.position.set(-this.rec * .05, 2.2, 0); this.turret.rotation.set(0, this.yaw, this.kick * .03); this.barrel.rotation.z = this.el; const k = this.rec * this.rec * .75; this.barrel.position.set(-Math.cos(this.el) * k, -Math.sin(this.el) * k, 0);
+    }
     const st = t.status || {}, S = this.state, tg = [this.dead ? 1 : Math.min(.62, (1 - t.hp / Math.max(t.maxHp, 1)) * .26 + (st.burn ? .3 : 0)), st.wet ? 1 : 0, st.chill ? 1 : 0, st.oil ? 1 : 0]; for (let i = 0; i < 4; i++) S[i] = damp(S[i], tg[i], 2.6, dt); this.heat = damp(this.heat, 0, .25, dt);
     this.u.uState.value.set(S[0] + (this.dead && this.heat > .05 ? this.heat * .5 : 0), S[1], S[2], S[3]); this.u.uMud.value = damp(this.u.uMud.value, st.stuck ? 1 : 0, 3, dt); this.u.uGlow.value = this.dead ? 0 : damp(this.u.uGlow.value, 1, 3, dt); this.u.uFlag.value = wind * this.face * 1.01 + .001;
   }

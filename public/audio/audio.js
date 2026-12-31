@@ -11,6 +11,11 @@ const MOOD = {
 };
 const TUNE = [[0, 0], [1.5, 7], [2.5, 5], [4, 2], [6, 3], [7.5, 2], [9, -2]]; // the "tide" motif: up a fifth, then it ebbs
 
+function rawNoise(s, rate, brown) { const n = (rate * s) | 0, d = new Float32Array(n); let l = 0; for (let i = 0; i < n; i++) { const w = Math.random() * 2 - 1; if (brown) { l = (l + 0.02 * w) / 1.02; d[i] = l * 3.5; } else d[i] = w; } if (brown) for (let i = 0; i < 2000; i++) { const k = i / 2000; d[i] = d[i] * k + d[n - 2000 + i] * (1 - k); } return d; }
+function rawIR(s, rate, ch) { // open basin: a few hard early returns, then a darkening wash
+  const n = (rate * s) | 0, d = new Float32Array(n); let l = 0; for (let i = 0; i < n; i++) { const t = i / n, k = 0.62 * (1 - t) ** 1.5 + 0.03; l += ((Math.random() * 2 - 1) - l) * k; d[i] = l * (1 - t) ** 3.2 * Math.min(1, i / 400); } for (const [t, a] of [[0.043, 0.5], [0.091, 0.38], [0.17, 0.3], [0.31, 0.2]]) { const p = ((t + ch * 0.006) * rate) | 0; for (let i = 0; i < 240; i++) d[p + i] += (Math.random() * 2 - 1) * a * (1 - i / 240); } return d;
+}
+
 export class AudioEngine {
   constructor({ context } = {}) { this.vol = { sfx: 0.8, music: 0.5 }; this.voices = []; this.want = { mood: 'off', biome: 'salt' }; this.last = {}; if (context) this.build(context); }
   safe(fn) { try { return fn(); } catch { return undefined; } }
@@ -34,10 +39,11 @@ export class AudioEngine {
     c.addEventListener?.('statechange', () => { if (c.state === 'interrupted') this.cut = true; else if (c.state === 'running') this.cut = false; });
     this.music(this.want.mood, this.want.biome);
   }
-  makeNoise(s, brown) { const c = this.ctx, n = (c.sampleRate * s) | 0, b = c.createBuffer(1, n, c.sampleRate), d = b.getChannelData(0); let l = 0; for (let i = 0; i < n; i++) { const w = Math.random() * 2 - 1; if (brown) { l = (l + 0.02 * w) / 1.02; d[i] = l * 3.5; } else d[i] = w; } if (brown) for (let i = 0; i < 2000; i++) { const k = i / 2000; d[i] = d[i] * k + d[n - 2000 + i] * (1 - k); } return b; }
-  makeIR(s) { // open basin: a few hard early returns, then a darkening wash
-    const c = this.ctx, n = (c.sampleRate * s) | 0, b = c.createBuffer(2, n, c.sampleRate); for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); let l = 0; for (let i = 0; i < n; i++) { const t = i / n, k = 0.62 * (1 - t) ** 1.5 + 0.03; l += ((Math.random() * 2 - 1) - l) * k; d[i] = l * (1 - t) ** 3.2 * Math.min(1, i / 400); } for (const [t, a] of [[0.043, 0.5], [0.091, 0.38], [0.17, 0.3], [0.31, 0.2]]) { const p = ((t + ch * 0.006) * c.sampleRate) | 0; for (let i = 0; i < 240; i++) d[p + i] += (Math.random() * 2 - 1) * a * (1 - i / 240); } } return b;
-  }
+  // The long buffers are sums over hundreds of thousands of samples, so they are computed ahead at 48 kHz, a slice at a time, while the title is up.
+  prepare() { if (this.ctx || this.raw) return; this.raw = {}; const jobs = [() => rawNoise(2.5, 48000), () => rawNoise(3, 48000, 1), () => rawIR(2.6, 48000, 0), () => rawIR(2.6, 48000, 1)], keys = ['n', 'b', 'l', 'r'], next = () => { const k = keys.shift(); if (!k || this.ctx) return; this.raw[k] = jobs[3 - keys.length](); setTimeout(next, 60); }; next(); }
+  fill(b, ch, raw, make) { const d = b.getChannelData(ch); d.set(raw && raw.length >= d.length ? raw.subarray(0, d.length) : make()); }
+  makeNoise(s, brown) { const c = this.ctx, b = c.createBuffer(1, (c.sampleRate * s) | 0, c.sampleRate); this.fill(b, 0, this.raw?.[brown ? 'b' : 'n'], () => rawNoise(s, c.sampleRate, brown)); return b; }
+  makeIR(s) { const c = this.ctx, b = c.createBuffer(2, (c.sampleRate * s) | 0, c.sampleRate); for (let ch = 0; ch < 2; ch++) this.fill(b, ch, this.raw?.[ch ? 'r' : 'l'], () => rawIR(s, c.sampleRate, ch)); return b; }
   setVolume({ sfx, music } = {}) { if (sfx != null) this.vol.sfx = clamp(+sfx || 0, 0, 1); if (music != null) this.vol.music = clamp(+music || 0, 0, 1); this.safe(() => { if (!this.ctx) return; const t = this.ctx.currentTime; this.sfx.gain.setTargetAtTime(this.vol.sfx, t, 0.03); this.amb.gain.setTargetAtTime(this.vol.sfx, t, 0.03); this.mus.gain.setTargetAtTime(this.vol.music, t, 0.05); }); }
 
   // ---- voice helper: one node group, one pan, one life
@@ -98,6 +104,7 @@ export class AudioEngine {
       const x = e.x ?? world?.tanks?.find((t) => t.id === e.tank)?.x;
       switch (e.t) {
         case 'fire': if (this.gate('fire', 45)) this.shot(x, e.look, e.weapon === 'oldthunder' ? 1.15 : 1); break;
+        case 'raise': if (this.gate('ra', 48)) this.boom(x, e.w || 6, e.ice ? 'frost' : 'earth'); break;
         case 'explode': if (this.gate('ex' + e.kind, e.r > 6 ? 25 : 48)) this.boom(x, e.r || 5, e.kind); break;
         case 'terrain': if (e.r > 3 && this.gate('dirt', 160)) { const v = this.voice(1.5, { x, wet: 0.12, gain: 1.4 }); v && this.dirt(v, 1.1, 14, 0.5); } break;
         case 'hit': if (this.gate('hit', 70)) { const v = this.voice(0.7, { x, wet: 0.2, gain: clamp(0.6 + e.dmg / 60, 0.6, 1.7), pri: 2 }), f = rnd(330, 240); if (v) { v.osc('triangle', f, f * 0.94, 0.42, 0.4, 0.001); v.osc('sine', f * 2.76, f * 2.7, 0.3, 0.26, 0.001); v.osc('sine', f * 5.4, f * 5.3, 0.14, 0.16, 0.001); v.nz('bandpass', 1900, 700, 0.07, 0.7, { q: 1, at: 0.0008 }); } } break;

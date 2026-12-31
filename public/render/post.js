@@ -1,4 +1,4 @@
-// HDR target, one reduced-resolution bloom chain, one final pass (shock warp, tone map, grade, vignette, grain).
+// HDR target, one reduced-resolution bloom chain, one final pass (shock warp, edge filter, tone map, grade, vignette, grain).
 import * as THREE from 'three';
 
 const VS = 'varying vec2 vUv; void main(){ vUv=position.xy*.5+.5; gl_Position=vec4(position.xy,0.,1.); }';
@@ -14,8 +14,17 @@ export class Post {
     this.final = M(`uniform sampler2D t,tB; uniform float uB,uExp,uSat,uCon,uT,uAsp,uFlashK; uniform vec3 uLift,uGain,uSharp; uniform vec4 uShock[2];
       vec3 aces(vec3 c){ c=mat3(.59719,.076,.0284,.35458,.90834,.13383,.04823,.01566,.83777)*c; vec3 a=c*(c+.0245786)-.000090537, b=c*(.983729*c+.4329510)+.238081; c=a/b; return clamp(mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602)*c,0.,1.); }
       float h(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+      vec3 S(vec2 p){ return textureLod(t,p,0.).rgb; } float W(vec3 c){ return 1./(1.+dot(c,vec3(.3,.6,.1))*1.35*uExp); } float T(vec3 c){ return 1.-W(c); }
       void main(){ vec2 uv=vUv; for(int i=0;i<2;i++){ vec4 s=uShock[i]; if(s.w>0.){ vec2 d=(uv-s.xy)*vec2(uAsp,1.); float r=length(d); float x=(r-s.z)/.035; uv-=d/max(r,1e-3)*exp(-x*x)*s.w*vec2(1./uAsp,1.); } }
-        vec3 c=texture2D(t,uv).rgb; if(uSharp.z>0.){ vec3 b=texture2D(t,uv+uSharp.xy*vec2(1.,0.)).rgb+texture2D(t,uv-uSharp.xy*vec2(1.,0.)).rgb+texture2D(t,uv+uSharp.xy*vec2(0.,1.)).rgb+texture2D(t,uv-uSharp.xy*vec2(0.,1.)).rgb; vec3 m=min(c,vec3(2.)); c=max(c+clamp((m-min(b*.25,vec3(2.)))*uSharp.z,-.12,.12),0.); }
+        // The multisampled target is averaged before tone mapping, so a dark hull against bright sky keeps hard steps. Where contrast (as seen after
+        // tone mapping) is high, average along the edge with weights 1/(1+light); elsewhere sharpen a little.
+        vec3 c=S(uv); { vec3 n=S(uv+vec2(0.,uSharp.y)), s=S(uv-vec2(0.,uSharp.y)), e=S(uv+vec2(uSharp.x,0.)), w=S(uv-vec2(uSharp.x,0.));
+        float lc=T(c), ln=T(n), ls=T(s), le=T(e), lw=T(w), hi=max(lc,max(max(ln,ls),max(le,lw))), lo=min(lc,min(min(ln,ls),min(le,lw))), ed=smoothstep(.09,.20,hi-lo);
+        vec3 m=min(c,vec3(2.)), sh=max(c+clamp((m-min((n+s+e+w)*.25,vec3(2.)))*uSharp.z,-.12,.12),0.);
+        if(ed>0.){ vec2 g=vec2(-(ln-ls),le-lw); float gl=length(g); if(gl<.02) g=vec2(0.); else g/=max(abs(g.x),abs(g.y)); g*=uSharp.xy;
+          vec3 a=S(uv+g*.5), b=S(uv-g*.5), p=S(uv+g*1.5), q=S(uv-g*1.5), o=(n+s+e+w)*.25; float wa=W(a), wb=W(b), wp=W(p)*.7, wq=W(q)*.7, wc=W(c)*.6;
+          vec3 k=(a*wa+b*wb+p*wp+q*wq+c*wc)/(wa+wb+wp+wq+wc); float lk=T(k); if(lk<lo-.02||lk>hi+.02) k=(a*wa+b*wb+c*wc)/(wa+wb+wc); sh=mix(sh,k,ed); }
+        c=sh; }
         c+=texture2D(tB,uv).rgb*uB; c*=uExp*(1.+uFlashK); vec2 q=vUv-.5; q.x*=mix(1.,uAsp,.35); float v=1.-smoothstep(.28,1.05,length(q))*.52; c*=v;
         c=aces(c*1.35); c=pow(c,vec3(1./2.2)); c=c*uGain+uLift*(1.-c); c=mix(c, c*c*(3.-2.*c), (uCon-1.)*2.2); float l=dot(c,vec3(.2126,.7152,.0722)); c=mix(vec3(l),c,uSat);
         float n=h(gl_FragCoord.xy+fract(uT)*vec2(311.,173.))+h(gl_FragCoord.xy*1.37+fract(uT*1.7)*vec2(97.,221.))-1.; c+=n*mix(.016,.006,l); gl_FragColor=vec4(c,1.); }`, this.fu);
