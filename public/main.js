@@ -200,10 +200,10 @@ function missBy() {
 }
 function tick() {
   const h = human(); if (h && moveDir && !game.pass) { if (match.drive(h.id, moveDir)) guideDirty = true; else if (match.tank(h.id).fuel <= 0) moveDir = 0; }
-  const was = lastPhase; match.step(3); lastPhase = match.phase; if (was === 'aim' && match.phase === 'flight') { beat = null; view.setCamera('shot'); track = { id: null, pts: [], tank: match.cross ? game.lastMe : match.cur }; }
+  const was = lastPhase; match.step(3); lastPhase = match.phase; if (was === 'aim' && match.phase === 'flight') { beat = null; view.setCamera('shot', match.cross ? { all: 1 } : {}); track = { id: null, pts: [], tank: match.cross ? game.lastMe : match.cur }; }
   if (match.phase === 'flight' && track) { const s = match.world.shots.find(s => track.id ? s.id === track.id : s.owner === track.tank); if (s && !match.player(track.tank).ai) { track.id = s.id; track.pts.push([s.x, s.y]); } }
   if (was === 'flight' && match.phase !== 'flight' && track) { if (!match.player(track.tank).ai && !track.hit && game.mode !== 'range') missBy(); if (track.pts.length > 5 && match.phase !== 'over') { ghost = track.pts.filter((_, i) => i % 4 === 0); view.setGhost(ghost); if (game.tut != null && game.tut < 2 && !match.player(track.tank).ai) game.tip = 1; } track = null; }
-  if (game.mode === 'range' && match.phase === 'aim') { if (match.player().dummy) match.close(); for (const p of match.players) { const t = match.tank(p.id); if (t.dead) { t.dead = false; t.hp = t.maxHp; } if (p.dummy) t.hp = Math.min(t.maxHp, t.hp + 2); } }
+  if (game.mode === 'range' && match.phase === 'aim') { if (match.player().dummy) { if (match.cur === 1) match.endRound(); match.close(); } for (const p of match.players) { const t = match.tank(p.id); if (t.dead) { t.dead = false; t.hp = t.maxHp; } if (p.dummy) t.hp = Math.min(t.maxHp, t.hp + 2); } }
 }
 function frame(now) {
   requestAnimationFrame(frame); const dt = Math.min(.05, prev ? (now - prev) / 1000 : STEP); prev = now;

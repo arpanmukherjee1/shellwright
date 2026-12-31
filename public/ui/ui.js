@@ -71,9 +71,11 @@ export class UI {
   hud(state) { if (this.name !== 'battle' || this.scene.active) return; if (this.wait) { this.wait = false; this.hudv.show(true); } if (this.vs && this.ph === 'intro' && state.phase !== 'intro') this.vsCut(); this.ph = state.phase; this.hudv.update(state); if (this.hintOn && state.phase !== 'aim') this.aimHint(false); }
   event(e, world, toScreen) { if (e && this.name === 'battle' && !this.scene.active) this.hudv.event(e, world, toScreen); }
   story(scene, onDone) { this.hudv.show(false); this.hudv.clearFloats(); this.wait = true; this.toasts.textContent = ''; this.scene.play(scene, () => { onDone?.(); this.reveal(); }); }
+  tipRoom() { const t = this.toasts.querySelector('p:not(.bye)'); this.root.style.setProperty('--tip', (t ? t.offsetHeight : 0) + 'px'); } // the turn banner sits below a tip that is up
   goalUp() { if (this.vs) return true; const o = this.hudv.n.obj; return this.name === 'battle' && !o.hidden && o.getAnimations().some((a) => a.playState === 'running' && a.animationName !== 'none'); }
   toast(text, held) {
-    clearTimeout(this.tw); if (String(text).length > 40 && (held || 0) < 20 && this.goalUp()) { this.tw = setTimeout(() => this.name === 'battle' && this.toast(text, (held || 0) + 1), 350); return; } // the objective is read first
+    clearTimeout(this.tw); if (this.name === 'battle' && !/^\d+ m (short|long)$/.test(text) && (held || 0) < 20 && this.hudv.n.ban.getAnimations().some((a) => a.playState === 'running')) { this.tw = setTimeout(() => this.name === 'battle' && this.toast(text, (held || 0) + 1), 250); return; }
+    if (String(text).length > 40 && (held || 0) < 20 && this.goalUp()) { this.tw = setTimeout(() => this.name === 'battle' && this.toast(text, (held || 0) + 1), 350); return; } // the objective is read first
     if (!text) return; if (/^\d+ m (short|long)$/.test(text) && this.name === 'battle') return this.hudv.range(text); const t = el(`<p>${esc(text)}</p>`); for (const o of this.toasts.children) { o.classList.add('bye'); setTimeout(() => o.remove(), 400); } this.toasts.append(t); this.hintNow(); setTimeout(() => { t.classList.add('bye'); this.hintNow(); }, 2200 + String(text).length * 45); setTimeout(() => t.remove(), 2700 + String(text).length * 45);
   }
 
@@ -230,6 +232,10 @@ export class UI {
     const k = e.key; if (k === 'Tab' || k.startsWith('Arrow') || k === 'Enter' || k === ' ') this.keyed = true; if (this.scene.active) return;
     if (this.name === 'battle') { if (k === 'Escape' && this.hudv.trayOpen) { this.hudv.openTray(false); e.stopImmediatePropagation(); e.preventDefault(); } return; }
     if (k === 'Escape' && this.name !== 'pause') { const b = this.layer.querySelector('.back'); if (b) { e.stopImmediatePropagation(); e.preventDefault(); b.click(); } return; }
+    if (k === 'Tab' && !e.ctrlKey && !e.altKey) { // focus stays inside the open screen
+      const Q = [...this.layer.querySelectorAll('button:not([disabled]),input')].filter((q) => q.offsetParent && !q.closest('[inert]') && q.tabIndex >= 0), i = Q.indexOf(document.activeElement);
+      if (Q.length && (i < 0 || i === (e.shiftKey ? 0 : Q.length - 1))) { e.preventDefault(); (e.shiftKey ? Q[Q.length - 1] : Q[0]).focus(); } return;
+    }
     if (!k.startsWith('Arrow')) return; const a = document.activeElement; if (a?.matches?.('input[type=text]') && (k === 'ArrowLeft' || k === 'ArrowRight')) return; if (a?.matches?.('input[type=range]') && (k === 'ArrowLeft' || k === 'ArrowRight')) return;
     const all = [...this.layer.querySelectorAll('button:not([disabled]),input')].filter((q) => q.offsetParent && !q.closest('[inert]')); if (!all.length) return; e.preventDefault(); if (!all.includes(a)) { (this.layer.querySelector('[data-first]') || all[0]).focus(); return; }
     const c = (q) => { const r = q.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, [x, y] = c(a), h = k === 'ArrowLeft' || k === 'ArrowRight', d = k === 'ArrowRight' || k === 'ArrowDown' ? 1 : -1; let best = null, bs = 1e9;

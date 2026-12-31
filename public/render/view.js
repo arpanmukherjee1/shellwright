@@ -125,9 +125,9 @@ export class View {
   }
   // ---- camera
   setCamera(mode, opts = {}) {
-    const k = mode + (opts.focus ? opts.focus.map(v => Math.round(v / 2)).join() : opts.x != null ? [opts.x, opts.y, opts.dist, opts.pan, opts.rise].join() : mode === 'gun' ? opts.id : ''); if (k === this.camKey) { if (mode === 'gun') { this.opts = opts; if (opts.cut) this.snap = true; } return; }
+    const k = mode + (opts.focus ? opts.focus.map(v => Math.round(v / 2)).join() : opts.x != null ? [opts.x, opts.y, opts.dist, opts.pan, opts.rise].join() : mode === 'gun' ? opts.id : mode === 'shot' && opts.all ? 'all' : ''); if (k === this.camKey) { if (mode === 'gun') { this.opts = opts; if (opts.cut) this.snap = true; } return; }
     const was = this.mode, cut = opts.cut || mode !== 'gun' && was !== 'gun' && ((mode === 'cine') !== (was === 'cine') || (mode === 'menu') !== (was === 'menu')); this.held = mode === 'gun' ? opts.id : mode === 'battle' && was === 'gun' ? this.opts.id : null;
-    this.camKey = k; this.mode = mode; this.opts = opts; this.modeT = 0; this.hold2 = null; this.user.z = 1; this.user.x = 0; if (mode === 'shot') { this.impact = null; this.shot.has = false; this.hold = { ...this.goal }; } if (cut) this.snap = true;
+    this.camKey = k; this.mode = mode; this.opts = opts; this.modeT = 0; this.hold2 = null; this.user.z = 1; this.user.x = 0; if (mode === 'shot') { this.impact = this.crew = null; this.peak = 0; this.shot.has = false; this.hold = { ...this.goal }; } if (cut) this.snap = true;
   }
   // Screen space the controls cover, in CSS pixels. main.js sets cover() to the live areas; reading it costs layout, so four times a second is enough.
   // The numbers below stand in when there is no answer. Changes are eased: a panel that appears must not jerk the camera.
@@ -135,14 +135,14 @@ export class View {
   _insets(dt) {
     const W = this.cssW, H = this.cssH; if (this.ck !== W * 1e4 + H || (this.cn = (this.cn || 0) - dt) <= 0) { if (this.ck !== W * 1e4 + H) this.ab = 0; this.ck = W * 1e4 + H; this.cn = .25; const c = this.cover?.(); this.cv = c && isFinite(c.top + c.bottom) ? { top: c.top, bottom: Math.max(c.bottom, c.left?.[1] || 0, c.right?.[1] || 0) } : null; }
     const m = this.mode, aim = m === 'battle' || m === 'gun', port = H > W && W <= 760, flat = !port && H <= 520, i = this.ins ||= { t: -1, b: 0 };
-    const t = Math.min(this.cv?.top ?? (port ? 86 : flat ? 60 : 84), H * .3), b = m === 'cine' ? Math.max(118, H * .27) : Math.min(this.cv?.bottom ?? (port ? aim ? 200 : 216 : flat ? aim ? 122 : 106 : aim ? 150 : 140), H * .45);
+    const t = Math.min(this.cv?.top ?? (port ? 86 : flat ? 60 : 84), H * .3), b = m === 'cine' ? port ? 224 + Math.min(.56 * (H * .89 - 220), 340) : Math.max(118, H * .27) : Math.min(this.cv?.bottom ?? (port ? aim ? 200 : 216 : flat ? aim ? 122 : 106 : aim ? 150 : 140), H * .45);
     // the aim panels slide in after the turn starts: count on them from the first frame, at the height they had last time
     if (aim && this.modeT > 1 && this.cv) this.ab = b; const b1 = aim && this.modeT <= 1 ? Math.min(Math.max(b, this.ab || (port ? 200 : flat ? 122 : 150)), H * .45) : b;
     const k = this.snap || i.t < 0 ? 1 : 1 - Math.exp(-dt * 5); i.t += (t - i.t) * k; i.b += (b1 - i.b) * k;
   }
   _free() {
     const W = this.cssW, H = this.cssH, i = this.ins, o = this._fr ||= { L: -1, R: 1, B: -1, T: 1 };
-    o.L = -1 + 20 / W; o.R = 1 - 20 / W; o.B = -1 + 2 * (i.b + 8) / H; o.T = 1 - 2 * i.t / H; if (this.mode === 'cine' && W > H * 1.2) { o.L = -.46; o.R = .46; } return o;   // speakers stand at the sides
+    o.L = -1 + 20 / W; o.R = 1 - 20 / W; o.B = -1 + 2 * (i.b + 8) / H; o.T = 1 - 2 * i.t / H; if (this.mode === 'cine' && W > H * 1.2) { const h = Math.min(.94 * (H <= 520 ? H - 162 : H * .89 - Math.max(H * .26, 190)), 640); o.L = Math.min(-.2, -1 + 2 * (W * .05 + h * .70 + 10) / W); o.R = -o.L; } return o;   // speakers stand at the sides, as in style.css
   }
   // Move the goal as little as needed so that a box in the play plane lies inside the free part of the screen; back off if it does not fit.
   _fit(g, tv, asp, x0, x1, y0, y1) {
@@ -154,10 +154,16 @@ export class View {
   _goal(world, dt) {
     const g = this.goal, asp = this.cssW / this.cssH, por = clamp((1.05 - asp) / .5, 0, 1), W = world.W, T = this.terrain; this.modeT += dt; this._insets(dt); g.fov = 32 + por * 13; const tv = Math.tan(g.fov * D2R / 2); g.yaw = 0;
     const wide = w => w / 2 / (tv * asp);
-    if (this.mode === 'cine') { const o = this.opts; const t = 9 * (1 - Math.exp(-this.modeT / 9)); g.x = (o.x ?? W / 2) + (o.pan || 0) * t; g.y = (o.y ?? 20) + (o.rise || 0) * t; g.d = (o.dist || 40) * (1 + por * .35); g.p = 4 * RAD; g.yaw = 0; let n = null; for (const a of world.tanks) if (Math.abs(a.x - (o.x ?? W / 2)) < 12 && (!n || Math.abs(a.x - o.x) < Math.abs(n.x - o.x))) n = a; if (n) this._fit(g, tv, asp, n.x - 5, n.x + 5, n.y - .8, n.y + 7); return; }
+    if (this.mode === 'cine') { const o = this.opts; const t = 9 * (1 - Math.exp(-this.modeT / 9)); g.x = (o.x ?? W / 2) + (o.pan || 0) * t; g.y = (o.y ?? 20) + (o.rise || 0) * t; g.d = (o.dist || 40) * (1 + por * .35); g.p = 4 * RAD; g.yaw = 0; let n = null; for (const a of world.tanks) if (Math.abs(a.x - (o.x ?? W / 2)) < 12 && (!n || Math.abs(a.x - o.x) < Math.abs(n.x - o.x))) n = a; const mz = n && (world.muzzle?.(n) || [n.x, n.y]); if (n) this._fit(g, tv, asp, Math.min(n.x - 5, mz[0] - .8), Math.max(n.x + 5, mz[0] + .8), n.y - .8, Math.max(n.y + 7, mz[1] + .8)); return; }
     if (this.mode === 'menu') { // the machine stands in the part of the title screen that has no text: right on a desktop, left on a phone held sideways, above the list on one held upright
       const a = world.tanks[0], t = this.modeT, x = a ? a.x : W / 2, y = a ? a.y : T.h(x), tall = asp < .8, flat = !tall && this.cssH < 500; g.d = tall ? wide(23) : flat ? wide(50) : Math.max(34, wide(26)); const hh = g.d * tv, hw = hh * asp;
       g.x = x - hw * (tall ? .06 : flat ? -.50 : .42) + Math.sin(t * .07) * (tall ? 1.2 : flat ? 2.5 : 5); g.y = tall ? y + 2 - hh * .28 : flat ? y + 2 + hh * .16 : y + hh * .26; g.y += Math.sin(t * .05) * (tall ? .5 : 1); g.p = (tall ? 6 : 3.2) * RAD; g.yaw = Math.sin(t * .045) * .10 - .06; return; }
+    if (this.mode === 'shot' && this.opts.all) { // both sides fire at once: every machine that was alive at the start stays in the picture, and the view opens upward for the shells
+      const crew = this.crew ||= world.tanks.filter(t => !t.dead).map(t => t.id); this._field(world, g, tv, asp, por, world.tanks.filter(t => crew.includes(t.id))); const d0 = g.d, X = this.bx, f = this._free();
+      let top = 0; for (const s of world.shots) { const q = this.shotPos(s); top = Math.max(top, q.y + (s.vy > 0 && !(s.drill > 0) ? s.vy * s.vy / (40 * (s.def?.g || 1)) : 0) + 4); }
+      this.peak = Math.max(top, this.peak + (top - this.peak) * (1 - Math.exp(-dt * 1.2))); if (this.peak > X.d) { g.d = clamp((this.peak - X.c) / ((f.T - f.B) * .95 * tv), d0, d0 * 1.5); this._fit(g, tv, asp, X.a, X.b, X.c, Math.min(this.peak, X.c + g.d * (f.T - f.B) * .95 * tv)); }
+      g.d *= Math.max(this.user.z, .6); g.x += this.user.x; return;
+    }
     if (this.mode === 'shot') {
       // follow the shell itself: eased ground height and heading, exact shell velocity (g.ux, g.uy) so fast shells do not run ahead
       const S = this.shot; let L0 = null, n = 0, sx = 0, sy = 0, vx = 0, vy = 0, mx = -1e9, mn = 1e9, key = 0; for (const s of world.shots) { const q = this.shotPos(s); n++; sx += q.x; sy += q.y; vx += s.vx; vy += s.vy; mx = Math.max(mx, q.x); mn = Math.min(mn, q.x); L0 ||= s; key = key * 31 + s.id | 0; }
@@ -166,7 +172,7 @@ export class View {
         S.key = key; S.rx = sx; S.ry = sy; S.t += dt; S.ox *= 1 - e(3); S.oy *= 1 - e(3); S.x = clamp(sx + S.ox, -6, W + 6); S.y = Math.max(sy + S.oy, gr0 - 3);   // beyond the map there is nothing to show
         S.gr += (gr0 - S.gr) * e(2.2); S.dir += ((Math.abs(vx) < 1.5 ? 0 : Math.sign(vx)) - S.dir) * e(2.5); S.sp += (sp - S.sp) * e(3); S.alt += (Math.max(0, S.y - S.gr) - S.alt) * e(4);
         const v = Math.max(S.alt * .62 + 24, S.sp / asp * 1.3 + 14); g.d = clamp(Math.max(v / (2 * tv * .72), wide(S.sp + 34)), 44, 60 / (tv * asp) + 60); const hh = g.d * tv, A = S.gr + hh * .30, B = S.y - hh * .16, k = hh * .2, r = Math.sqrt((A - B) * (A - B) + k * k);
-        g.x = S.x + S.dir * hh * asp * .12; g.y = (A + B + r) / 2 - k * .3; g.p = 5.5 * RAD; g.yaw = -S.dir * .13;
+        g.x = S.x + S.dir * hh * asp * .12; g.y = (A + B + r) / 2 - k * .3; g.p = (5.5 + por * 6) * RAD; g.yaw = -S.dir * .13;
         // machines near the shell belong in the picture: the closer it flies, the more of each one is held in the free area
         const X = this.bx ||= {}; X.a = S.x - 2; X.b = S.x + 2; X.c = S.y - 2; X.d = S.y + 2; let near = 0; for (const t of world.tanks) { const w = 1 - sm(40, 88, Math.abs(t.x - S.x)); near = Math.max(near, w); this._with(X, t, w, S.x, S.y); }
         // the last second before it comes down: open the view to where it will land and to whoever stands there
@@ -177,7 +183,7 @@ export class View {
         this._fit(g, tv, asp, X.a, X.b, X.c, X.d);
         // the true speed of the target, so the springs follow without lag
         if (S.px != null && dt > 0) { const q = e(14); S.ux += (clamp((g.x - S.px) / dt, -110, 110) - S.ux) * q; S.uy += (clamp((g.y - S.py) / dt, -110, 110) - S.uy) * q; S.ul += (clamp(Math.log(g.d / S.pd) / dt, -1.2, 1.2) - S.ul) * q; } else { S.ul = 0; S.ux = vx; S.uy = vy * .5 * (1 + (B - A) / r); } S.px = g.x; S.py = g.y; S.pd = g.d; g.ux = S.ux; g.uy = S.uy; g.ul = S.ul; const e2 = this.end ||= {}; e2.x = g.x; e2.y = g.y; e2.d = g.d; }
-      else if (this.impact) { const i = this.impact, t = (i.t += dt), r = Math.max(i.r, 4), gy = Math.max(i.y, T.h(clamp(i.x, 0, W))); g.d = Math.max(46 + r * 2.2, wide(40 + r * 3)) * (1 - Math.min(t, 3) * .035); g.x = i.x; g.y = gy + g.d * tv * (.24 + .1 * por); g.p = 4.6 * RAD; g.yaw = -S.dir * (.08 - Math.min(t, 4) * .02);
+      else if (this.impact) { const i = this.impact, t = (i.t += dt), r = Math.max(i.r, 4), gy = Math.max(i.y, T.h(clamp(i.x, 0, W))); g.d = Math.max(46 + r * 2.2, wide(40 + r * 3)) * (1 - Math.min(t, 3) * .035); g.x = i.x; g.y = gy + g.d * tv * (.24 + .1 * por); g.p = (4.6 + por * 6.5) * RAD; g.yaw = -S.dir * (.08 - Math.min(t, 4) * .02);
         const X = this.bx ||= {}; X.a = i.x - r - 4; X.b = i.x + r + 4; X.c = gy - 3; X.d = gy + r * 1.6 + 5; for (const t of world.tanks) this._with(X, t, 1 - sm(44, 60, Math.abs(t.x - i.x)), i.x, gy); this._fit(g, tv, asp, X.a, X.b, X.c, X.d); }
       else if (S.has) { g.x = this.end.x; g.y = this.end.y; g.d = this.end.d; }   // gone without a blast: stay where it was last seen
       else if (this.hold) { g.x = this.hold.x; g.y = this.hold.y; g.d = this.hold.d; g.p = this.hold.p; }
@@ -209,16 +215,16 @@ export class View {
     const T = this.terrain, W = world.W; let ex = 0, en = 0; for (const t of world.tanks) if (t.team !== a.team && !t.dead) { ex += t.x; en++; } const dir = en ? (ex / en >= a.x ? 1 : -1) : this.tanks.get(a.id)?.face || 1, w = (24 - por * 8) * (a.dead ? 1.75 : 1.35); g.d = w / 2 / (tv * asp); const hh = g.d * tv;
     // turn as far as the land allows: a hill between camera and gun straightens the view, then lifts it
     if (!this.gc || this.gc.id !== a.id || (this.gn = (this.gn | 0) + 1) % 20 === 0 || this.modeT === 0) { let best = null; for (const yw of [.44, .30, .16, 0]) { let need = -1; for (let i = 1; i <= 8; i++) { const r = g.d * i / 8, x = a.x - dir * Math.sin(yw) * r, z = Math.cos(yw) * r; need = Math.max(need, (T.groundAt(clamp(x, -60, W + 60), z) + .5 - a.y) / r); } const p = clamp(Math.atan(need) + .02, 3.4 * RAD, 17 * RAD), c = p + (.44 - yw) * .22; if (!best || c < best.c) best = { c, yw, p, id: a.id }; } this.gc = best; }
-    g.x = a.x + dir * w * (.20 - por * .07); g.y = a.y + hh * (.44 - por * .20); g.p = this.gc.p - .02; g.yaw = -dir * this.gc.yw;
+    g.x = a.x + dir * w * (.20 - por * .07); g.y = a.y + hh * (.44 - por * .32); g.p = this.gc.p - .02 + por * .08; g.yaw = -dir * this.gc.yw;
   }
-  _field(world, g, tv, asp, por) {
+  _field(world, g, tv, asp, por, crew) {
     const T = this.terrain, W = world.W;
-    const f = this.mode === 'battle' && this.opts.focus?.length ? this.opts.focus : world.tanks.filter(t => !t.dead).map(t => t.x); let a = Infinity, b = -Infinity, y0 = Infinity, y1 = -Infinity; for (const x of f) { a = Math.min(a, x); b = Math.max(b, x); const y = T.h(x), t = world.tanks.find(t => Math.abs(t.x - x) < .5); y0 = Math.min(y0, t ? y - low(t) + 1.8 : y); y1 = Math.max(y1, y); } if (a > b) { a = b = W / 2; y0 = y1 = T.h(a); }
-    g.d = Math.max((b - a + 12.4 - por * 2.4) / 2 / (tv * asp), 52); g.p = (5.6 + por * 5.4) * RAD; g.x = (a + b) / 2; this._y0 = y0; this._y1 = y1; g.y = y0 + (.30 - por * .06) * g.d * tv; g.yaw = 0; this._fit(g, tv, asp, a - 6 + por * 1.6, b + 6 - por * 1.6, y0 - 1.8, y1 + 10);
+    const f = crew ? crew.map(t => t.x) : this.mode === 'battle' && this.opts.focus?.length ? (this.fo?.f === this.opts.focus ? this.fo : this.fo = { f: this.opts.focus, t: this.opts.focus.map(x => world.tanks.find(t => Math.abs(t.x - x) < 1.5)?.id) }).t.map((id, i) => world.tanks.find(t => t.id === id)?.x ?? this.opts.focus[i]) : world.tanks.filter(t => !t.dead).map(t => t.x); let a = Infinity, b = -Infinity, y0 = Infinity, y1 = -Infinity; for (const x of f) { a = Math.min(a, x); b = Math.max(b, x); const y = T.h(x), t = world.tanks.find(t => Math.abs(t.x - x) < .5); y0 = Math.min(y0, t ? y - low(t) + 1.8 : y); y1 = Math.max(y1, crew && t ? t.y : y); } if (a > b) { a = b = W / 2; y0 = y1 = T.h(a); }
+    g.d = Math.max((b - a + 12.4 - por * 2.4) / 2 / (tv * asp), 52); g.p = (5.6 + por * 11.4) * RAD; g.x = (a + b) / 2; this._y0 = y0; this._y1 = y1; g.y = y0 + (.30 - por * .26) * g.d * tv; g.yaw = 0; const X = this.bx ||= {}; X.a = a - 6 + por * 1.6; X.b = b + 6 - por * 1.6; X.c = y0 - 1.8; X.d = y1 + 10; this._fit(g, tv, asp, X.a, X.b, X.c, X.d);
   }
   _place(world, dt) {
     const c = this.cam, g = this.goal, m = this.mode; if (this.snap) { Object.assign(c, g); this.snap = false; c.vx = c.vy = c.vd = c.vp = c.va = c.vf = 0; c.l = Math.log(c.d); return; }
-    if (!(dt > 0)) return; const h = Math.min(dt, .05), fly = m === 'shot' && world.shots.length > 0;
+    if (!(dt > 0)) return; const h = Math.min(dt, .05), fly = m === 'shot' && !this.opts.all && world.shots.length > 0;
     // critically damped springs in the frame of the target (u = its velocity): no velocity jumps, no lag; distance moves in log space so zooms feel even
     this.kw = lerp(this.kw ?? 5, m === 'shot' ? (fly ? 5.5 : 4) : m === 'cine' || m === 'menu' ? 8 : m === 'gun' ? 3.6 * (this.opts.speed || 1) : 4.6, 1 - Math.exp(-h * 6));
     const sp = (k, v, t, u = 0, w = this.kw) => { const x = c[k] - (t - u * h), q = c[v] - u, tmp = (q + w * x) * h, e = Math.exp(-w * h); c[v] = (q - w * tmp) * e + u; c[k] = t + (x + tmp) * e; };
@@ -246,6 +252,7 @@ export class View {
     if (this.lost || !this.world) return; if (world !== this.world) this.load(world); const t0 = performance.now(); if (this.jobs) { do this.jobs.shift()(); while (this.jobs.length && performance.now() - t0 < 6); if (!this.jobs.length) this.jobs = null; return; } if (this.stage < 3) this._boot(world); if (this.stage === 0) return; if (this.stage > 1) this._adapt(t0); if (this.cssW !== this.canvas.clientWidth || this.cssH !== this.canvas.clientHeight) this.resize();
     dt = clamp(dt || 0, 0, .1); const sdt = dt * (this.timeScale ?? 1); U.uTime.value += sdt; U.uWind.value += ((world.wind || 0) - U.uWind.value) * Math.min(1, dt * 2); const T = this.terrain;
     this._goal(world, dt); this._place(world, dt); this._apply(dt); dt = sdt; const moved = T.update(world, dt); if (T.grew) this.scenery.seat(-1e9, 1e9); this.water.update(world, dt, T.low); let sig = this.cam.x + this.cam.y * 3 + this.cam.d * 7 + U.uWind.value;
+    const st = T.u.uSit.value; let j = 0; for (const v of this.tanks.values()) if (v.sit > .01 && !v.fly && j < 6) st[j++].set(v.x, v.y, Math.tan(v.tilt), v.sit); for (; j < 6; j++) st[j].w = 0;
     const tk = T.u.uTank.value; let i = 0; for (const t of world.tanks) { let v = this.tanks.get(t.id); if (!v) v = this._tank(t, world); if (t.dead && !v.dead) v.die(true); v.update(t, dt, world.wind || 0, T); sig += v.x * 3.1 + v.y * 5.3 + v.el * 9 + v.yaw + v.tilt * 7 + v.kick + v.scale + (v.fly && !v.fly.still ? t0 : 0); if (i < 6) tk[i++].set(v.x, v.y, 2.75 * v.scale, .62); } for (const v of this.tanks.values()) if (v.tx != null && i < 6) tk[i++].set(v.tx, v.ty, 1.5 * v.scale, .5); for (; i < 6; i++) tk[i].w = 0;
     this.fxe.update(world, dt); this.fx.update(world, dt, this); this.debris.update(dt, T); this.pt.flush();
     const c = this.cam, tv = Math.tan(c.fov * D2R / 2), hh = c.d * tv, hw = hh * this.camera.aspect; this.weather.update(c.x, c.y, c.d * .28, Math.max(hh, hw * .62) * .85); this.sky.u.uCamX.value = c.x; U.uFog.value.w = c.d * 1.02;

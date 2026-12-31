@@ -63,7 +63,7 @@ export class Match {
   }
   endRound() {
     const w = this.world, R = this.rules; w.tick(); this.round++;
-    const rise = R.tideRise || 0, late = this.round > 12 ? 1.6 : 0; if (rise || late) { w.tide += rise + late; w.emit({ t: 'tide', y: w.tide }); }
+    const rise = R.tideRise || 0, late = this.round > 12 && !R.range ? 1.6 : 0; if (rise || late) { w.tide += rise + late; w.emit({ t: 'tide', y: w.tide }); }
     if (R.gale) { w.wind = (rngNext(this.r) - .5) * 14; this.windNew(); } else if (!R.steady) { w.wind = Math.max(-6, Math.min(6, w.wind + (rngNext(this.r) - .5) * 1.6)); }
     for (const t of w.tanks) if (!t.dead) { if (R.wet) t.status.wet = Math.max(t.status.wet, 2); if (R.brittle) t.status.chill = Math.max(t.status.chill, 2); }
   }

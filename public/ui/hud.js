@@ -111,7 +111,7 @@ export class HUD {
     if (this.v.phase === 'intro' || this.v.phase === 'over') return { top: Math.round(t.bottom), bottom: 0, left: [0, 0], right: [0, 0] };
     return { top: Math.round(t.bottom), bottom: h(s), left: a ? [Math.round(a.right), h(a)] : [0, 0], right: g ? [Math.round(W - Math.min(g.left, p && p.left > W / 2 ? p.left : W)), Math.max(h(g), p && p.left > W / 2 ? h(p) : 0)] : [0, 0] };
   }
-  banner(t, own) { const b = this.n.ban; this.n.bt.textContent = t; b.classList.toggle('own', own); b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); }
+  banner(t, own) { const b = this.n.ban; this.ui.tipRoom(); this.n.bt.textContent = t; b.classList.toggle('own', own); b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); }
   build(T) {
     this.n.L.textContent = this.n.R.textContent = ''; this.plates.clear(); const h = T.some((t) => t.team === 0) ? 0 : T[0]?.team; let r = 0; for (const t of T) if (t.team !== h) r++;
     for (const t of T) {
@@ -169,10 +169,10 @@ export class HUD {
     for (const f of this.floats) { if (!groups.has(f.g)) groups.set(f.g, []); groups.get(f.g).push(f); }
     const top = this.top ??= this.n.L.getBoundingClientRect().bottom + 10, m = 12;
     for (const [g, L] of groups) {
-      let p; try { p = sc(g.x, g.y); } catch { p = null; } const out = p && (p.x < 6 || p.x > W - 6 || p.y < 0 || p.y > H), pl = g.tank != null ? this.plates.get(g.tank) : null; if (g.home === undefined && p) g.home = out && pl ? pl.e.getBoundingClientRect() : null; // struck out of sight: say it on the tank's own plate
-      if (!p || (out && !g.home && (g.gone = (g.gone || 0) + 1) > 6)) { for (const f of L) f.e.style.opacity = 0; continue; }
+      let p; try { p = sc(g.x, g.y); } catch { p = null; } const out = p && (p.x < 30 || p.x > W - 30 || p.y < 0 || p.y > H), pl = g.tank != null ? this.plates.get(g.tank) : null; if (out && !g.home && pl) { g.home = pl.e.getBoundingClientRect(); g.k = g.shown ? 0 : 1; } // out of sight, at once or later as the camera moves: say it on the tank's own plate
+      if (!p || (out && !g.home)) { for (const f of L) f.e.style.opacity = 0; continue; }
       let hh = 0, w = 0; for (const f of L) { f.off = f.off < 0 || hh > f.off ? hh : f.off + (hh - f.off) * 0.2; hh = f.off + f.h; w = Math.max(w, f.w); }
-      let x = Math.max(m + w / 2, Math.min(W - m - w / 2, p.x)), rise = 34 * (1 - (1 - Math.min(1, (ts - g.t0) / 900)) ** 3); let y = Math.max(top + hh, Math.min(H - m, p.y - rise)); if (g.home) { x = Math.max(m + w / 2, Math.min(W - m - w / 2, g.home.left + g.home.width / 2)); y = g.home.bottom + (pl.st.firstChild && getComputedStyle(pl.st).position === 'absolute' && innerHeight > innerWidth ? 56 : 10) + hh; }
+      let x = Math.max(m + w / 2, Math.min(W - m - w / 2, p.x)), rise = 34 * (1 - (1 - Math.min(1, (ts - g.t0) / 900)) ** 3); let y = Math.max(top + hh, Math.min(H - m, p.y - rise)); g.shown = true; if (g.home) { const e = 1 - (1 - (g.k = Math.min(1, g.k + 0.09))) ** 3; x += (Math.max(m + w / 2, Math.min(W - m - w / 2, g.home.left + g.home.width / 2)) - x) * e; y += (g.home.bottom + (pl.st.firstChild && getComputedStyle(pl.st).position === 'absolute' && innerHeight > innerWidth ? 56 : 10) + hh - y) * e; }
       for (const q of put) if (Math.abs(q.x - x) < (q.w + w) / 2 + 6 && y > q.y - q.h && y - hh < q.y) y = q.y - q.h - hh >= top ? q.y - q.h : Math.min(H - m, q.y + hh); // two tanks side by side
       put.push({ x, y, w, h: hh });
       for (const f of L) { const u = Math.max(0, (ts - f.t0) / f.life), s = f.big * (u < 0.1 ? 0.6 + u * 4 : 1); f.e.style.transform = `translate(${x.toFixed(1)}px,${(y - f.off - f.h / 2).toFixed(1)}px) scale(${s.toFixed(3)})`; f.e.style.opacity = u > 0.72 ? ((1 - u) / 0.28).toFixed(2) : 1; }

@@ -2,7 +2,7 @@
 // watching their own shells land. Everything else is honest search: they try shots in a cloned world.
 import { World, STEP, VMAX, FUEL, rngNext } from './world.js';
 import { BY_ID } from './weapons.js';
-const SKILL = [{ err: 3.4, learn: .5, tries: 12, hand: 3.2, pick: .5 }, { err: 1.9, learn: .75, tries: 28, hand: 1.3, pick: .8 }, { err: 1, learn: 1.05, tries: 54, hand: .4, pick: 1 }];
+const SKILL = [{ err: 5, learn: .36, tries: 12, hand: 3.2, pick: .5 }, { err: 1.9, learn: .75, tries: 28, hand: 1.3, pick: .8 }, { err: 1, learn: 1.05, tries: 54, hand: .4, pick: 1 }];
 const gauss = r => (rngNext(r) + rngNext(r) + rngNext(r) - 1.5) / .75;
 
 export class Gunner {

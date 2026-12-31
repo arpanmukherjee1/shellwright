@@ -120,13 +120,14 @@ export class TankView {
   fire() { this.rec = 1; this.kv += 1.5; }
   hit(m = 1) { this.kv += (Math.random() < .5 ? -1 : 1) * 1.6 * m; }
   // Root height at which the tracks rest on the land: held up by the highest contact, pressed a little into soft ground so hollows close.
-  _seat(T) { const s = this.scale, c = Math.cos(this.tilt), n = Math.sin(this.tilt); let m = -1e9, a = 0; for (let i = -4; i <= 4; i++) { const l = i * .57 * s, y = T.hv(this.x + l * c) - l * n; if (y > m) m = y; a += y; } return m - Math.min((m - a / 9) * .55, .42); }
+  _seat(T) { const s = this.scale, c = Math.cos(this.tilt), n = Math.sin(this.tilt); let m = -1e9, a = 0; for (let i = -4; i <= 4; i++) { const l = i * .57 * s, y = T.hv(this.x + l * c) - l * n; if (y > m) m = y; a += y; } a /= 9; const k = Math.max(0, Math.min(1, (m - a - .8) / .8)); this.want = k * k * (3 - 2 * k); m -= Math.min((m - a) * .55, .42); return m + (a - m) * (this.sit || 0); }   // sit: on a face too steep to stand on, the hull is dug in halfway and the land is drawn as a ledge under it
   update(t, dt, wind, T) {
     const s = this.scale, dx = t.x - this.x; if (Math.abs(dx) > 12) { this.x = t.x; this.tY = null; } else { const k = 1 - Math.exp(-22 * dt); this.x += dx * k; this.u.uTread.value += dx * k * this.face / s; }
     const turn = Math.max(-1.6 * dt, Math.min(1.6 * dt, (t.tilt - this.tilt) * (1 - Math.exp(-12 * dt)))); this.tilt = this.tY === null ? t.tilt : this.tilt + turn;
     // height above ground comes from the rules, the ground contact from the drawn land; a sudden step in the land is eased out
     // on a rising wall the hull stays on its highest contact, however steep the edge, and lets go of that slowly afterwards
     this.lift = T.gk > 0 ? 12 : 2.2 + ((this.lift ?? 2.2) - 2.2) * Math.exp(-2 * dt);
+    this.sit = (this.sit || 0) + (((T.gk > 0 || Math.abs(t.vx || 0) > .5 || t.y > T.h(t.x) + .3 ? 0 : this.want || 0)) - (this.sit || 0)) * (1 - Math.exp(-5 * dt)); if (this.sit < .005) this.sit = 0;
     const g = T.hv(this.x), air = Math.max(0, t.y - T.h(t.x)), Y = g + air + Math.max(-.5, Math.min(this.lift, this._seat(T) - g)) * Math.max(0, 1 - air / 1.5); if (this.tY !== null) { const d = Y - this.tY; if (!(T.gk > 0) && (d > .45 || d < -1.2)) this.jump -= d; } this.tY = Y; this.jump *= Math.exp(-13 * dt); if (Math.abs(this.jump) > 14) this.jump = 0; this.y = Y + this.jump;
     this.kv += (-this.kick * 90 - this.kv * 9) * dt; this.kick += this.kv * dt; this.rec = damp(this.rec, 0, 5, dt); if (this.rec < .002) this.rec = 0;
     const r = this.body; r.position.set(this.x, this.y - .05 * s, 0); r.scale.setScalar(s); r.rotation.z = this.tilt;

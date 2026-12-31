@@ -9,9 +9,11 @@ const LAT = Float32Array.from({ length: 65536 }, (_, i) => hash(i & 255, i >> 8,
 export function vnoise(x, y, s = 0) { const i = Math.floor(x), j = Math.floor(y), f = x - i, g = y - j, u = f * f * (3 - 2 * f), v = g * g * (3 - 2 * g), a = i + s * 131 & 255, a1 = a + 1 & 255, b = (j + s * 57 & 255) << 8, b1 = b + 256 & 65535, p = LAT[b + a], q = LAT[b1 + a]; return (p + (LAT[b + a1] - p) * u) * (1 - v) + (q + (LAT[b1 + a1] - q) * u) * v; }
 export function vfbm(x, y, s = 0, o = 4) { let a = .5, r = 0; for (let i = 0; i < o; i++) { r += a * vnoise(x, y, s + i); x = x * 2.03 + 11.3; y = y * 2.03 + 5.7; a *= .5; } return r; }
 
-const VERT_PARS = `uniform float uGrow; uniform sampler2D tField, tFieldN; varying vec2 vFuv;\n`;
+// uSit: machines dug into a steep face (x, y, slope of the hull, how far). The land under them is drawn as a level step; the rules' ground is untouched.
+const SIT = `uniform vec4 uSit[6]; float sitK(vec4 t, vec2 p){ return t.w*(1.-smoothstep(4.,5.8,abs(p.x-t.x)))*(1.-smoothstep(2.8,5.,abs(p.y))); }\n`;
+const VERT_PARS = `uniform float uGrow; uniform sampler2D tField, tFieldN; varying vec2 vFuv; ${SIT}`;
 const FRAG_PARS = /* glsl */`
-uniform float uGrow; uniform vec4 uMapX; uniform sampler2D tField, tFieldN, tNoise, tGround, tRock, tPatch; varying vec2 vFuv;
+${SIT}uniform float uGrow; uniform vec4 uMapX; uniform sampler2D tField, tFieldN, tNoise, tGround, tRock, tPatch; varying vec2 vFuv;
 uniform vec3 uA, uB, uRock, uSoil, uS0, uS1, uS2, uS3; uniform vec4 uTer; // tile, nk, rockAt, strataK
 uniform vec4 uTer2; // base wet, rough, W, biome kind
 uniform vec4 uTank[6]; uniform vec4 uHot[4];
@@ -20,6 +22,7 @@ void shadeTerrain(vec3 wp){
   vec4 fa = texture2D(tField, vFuv), fb = texture2D(tFieldN, vFuv);
   if(uGrow > 0.){ fa.g -= fb.a*uGrow; fb.z = mix(fb.z, 1., uGrow*min(1., abs(fb.a)*.3)); vec2 du = vec2(1.5/${TW}., 0.), dv = vec2(0., 1.5/${TH}.); float dx = 3.*uMapX.y;   // ground still on its way up is lit as it stands now
     fb.x += (textureLod(tFieldN, vFuv+du, 0.).a - textureLod(tFieldN, vFuv-du, 0.).a)/dx*uGrow; fb.y += (textureLod(tFieldN, vFuv+dv, 0.).a - textureLod(tFieldN, vFuv-dv, 0.).a)/2.2*uGrow; }
+  for(int i=0;i<6;i++) if(uSit[i].w > 0.){ float k = sitK(uSit[i], wp.xz); fb.x = mix(fb.x, uSit[i].z, k); fb.y *= 1.-k; }
   vec3 gn = normalize(vec3(-fb.x, 1., -fb.y));
   float dug = fa.g, sc = fa.b, fr = fa.a*(1. - uGrow*smoothstep(.2,1.5,-fb.a));   // ice comes in with the wall it belongs to
   vec2 sp = wp.xz;   // seen from above; faces steep enough to smear are drawn as rock, mapped from three sides
@@ -260,12 +263,12 @@ export class Terrain {
     quad(1, 1, rA, rB, cA, cB); const coarse = idx.length - full;
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(pos.length).fill(0).map((_, i) => i % 3 === 1 ? 1 : 0), 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx); g.setDrawRange(0, full);
     const b = this.b, C = h => ({ value: new THREE.Color(h) }), kind = { salt: 0, rust: 1, rime: 2, drown: 3, caul: 4 }[this.world.biome] || 0;
-    this.u = { uGrow: { value: 0 }, tGround: { value: tex.make('ground', 512, kind, 'ground' + kind) }, tRock: { value: tex.make('rock', 512) }, tPatch: { value: this.tp },
+    this.u = { uGrow: { value: 0 }, uSit: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) }, tGround: { value: tex.make('ground', 512, kind, 'ground' + kind) }, tRock: { value: tex.make('rock', 512) }, tPatch: { value: this.tp },
       uA: C(b.a), uB: C(b.b), uRock: C(b.rock), uSoil: C(b.soil), uS0: C(b.strata[0]), uS1: C(b.strata[1]), uS2: C(b.strata[2]), uS3: C(b.strata[3]),
       uTer: { value: new THREE.Vector4(b.tile, b.nk, b.rockAt, b.strataK) }, uTer2: { value: new THREE.Vector4(b.wet, b.rough, this.world.W, kind) },
       uTank: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, -999, 1, 0)) }, uHot: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, 0, 1, 0)) } };
     const m = this.mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }); if (tier !== 'high') m.defines.LITE = 1;
-    const vert = s => s.replace('#include <common>', '#include <common>\n' + VERT_PARS).replace('#include <begin_vertex>', 'vFuv = uv; vec3 transformed = vec3(position.x, texture2D(tField, uv).r + (uGrow > 0. ? texture2D(tFieldN, uv).a*uGrow : 0.), position.z);');
+    const vert = s => s.replace('#include <common>', '#include <common>\n' + VERT_PARS).replace('#include <begin_vertex>', 'vFuv = uv; vec3 transformed = vec3(position.x, texture2D(tField, uv).r + (uGrow > 0. ? texture2D(tFieldN, uv).a*uGrow : 0.), position.z); for(int i=0;i<6;i++) if(uSit[i].w > 0.) transformed.y = mix(transformed.y, uSit[i].y - .05 + (position.x-uSit[i].x)*uSit[i].z, sitK(uSit[i], position.xz));');
     m.onBeforeCompile = s => { share(s); Object.assign(s.uniforms, this.u);
       s.vertexShader = vert(s.vertexShader).replace('#include <beginnormal_vertex>', 'vec4 fN = texture2D(tFieldN, uv); vec3 objectNormal = normalize(vec3(-fN.x, 1., -fN.y));');
       s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_pars_fragment>', FRAG_PARS)
@@ -276,7 +279,7 @@ export class Terrain {
         .replace('#include <aomap_fragment>', `reflectedLight.indirectDiffuse *= tAO; reflectedLight.indirectSpecular *= tAO*mix(.5,1.,tAO); reflectedLight.directDiffuse += tAlb*flashLight(vFogW, tN);
           { float th = texture2D(tNoise, vFogW.xz*.05 + uTime*.004).r*9. + (1.-saturate(dot(normal, normalize(vViewPosition))))*5.; reflectedLight.indirectSpecular *= mix(vec3(1.), .5+1.1*(.5+.5*cos(vec3(0.,2.1,4.2)+th*2.)), tOil*.4); } totalEmissiveRadiance += tEm;`); };
     const mesh = this.mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.receiveShadow = mesh.castShadow = true;
-    const dm = new THREE.MeshDepthMaterial({ side: THREE.BackSide }); dm.onBeforeCompile = s => { share(s); s.uniforms.uGrow = this.u.uGrow; s.vertexShader = vert(s.vertexShader).replace('varying vec2 vFuv;', '').replace('vFuv = uv;', ''); }; mesh.customDepthMaterial = this.dmat = dm;
+    const dm = new THREE.MeshDepthMaterial({ side: THREE.BackSide }); dm.onBeforeCompile = s => { share(s); s.uniforms.uGrow = this.u.uGrow; s.uniforms.uSit = this.u.uSit; s.vertexShader = vert(s.vertexShader).replace('varying vec2 vFuv;', '').replace('vFuv = uv;', ''); }; mesh.customDepthMaterial = this.dmat = dm;
     mesh.onBeforeShadow = () => g.setDrawRange(full, coarse); mesh.onAfterShadow = () => g.setDrawRange(0, full);
     this.group.add(mesh);
   }
