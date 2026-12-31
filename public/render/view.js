@@ -1,6 +1,7 @@
 // Shellwright renderer. Contract: docs/04-TECH-SPEC.md, section "View".
 import * as THREE from 'three';
 import { U, HELD } from './glsl.js';
+import { TANK } from '../sim/world.js';
 import { BIOME } from './biomes.js';
 import { Textures } from './textures.js';
 import { Terrain } from './terrain.js';
@@ -142,7 +143,7 @@ export class View {
   // Close three-quarter framing of one machine, looking past it toward the enemy.
   // How far from the centre (0..1 of the half width) a machine may sit so that all of it stays 6% clear of the screen edge.
   _edge(d, tv, asp) { const sc = this._size(2 * d * tv / this.cssH); return Math.max(.12, .855 - 4.3 * sc / (d * tv * asp)); }
-  _size(px) { return clamp((this.small ? 100 : 80) * px / 5, 1, this.small ? 2.75 : 2.2); }
+  _size() { return TANK; }   // one size in the world at every zoom: the same machine the rules fire from and hit
   // Smallest pitch from which the machine is seen over the land; past 45 degrees come closer instead.
   _sight(a, g) {
     let wide = 1; const T = this.terrain, N = 24, W = this.world.W, blocked = (x, y, d, yaw, p) => { const cp = Math.cos(p), cx = x + Math.sin(yaw) * d * cp, cz = Math.cos(yaw) * d * cp, cy = Math.max(y + Math.sin(p) * d, T.groundAt(cx, Math.min(cz, 200)) + 3);
@@ -153,7 +154,7 @@ export class View {
     const c = this.cam; if (!this.snap && Math.abs(c.x - a.x) < c.d * .6) { const q = solve(c, Math.min(c.p, g.p)); if (q < .8) g.p = Math.max(g.p, q); }   // and from where the camera is now, on its way in
   }
   _gun(a, world, g, tv, asp, por) {
-    const T = this.terrain, W = world.W; let ex = 0, en = 0; for (const t of world.tanks) if (t.team !== a.team && !t.dead) { ex += t.x; en++; } const dir = en ? (ex / en >= a.x ? 1 : -1) : this.tanks.get(a.id)?.face || 1, w = 24 - por * 8; g.d = w / 2 / (tv * asp); const hh = g.d * tv;
+    const T = this.terrain, W = world.W; let ex = 0, en = 0; for (const t of world.tanks) if (t.team !== a.team && !t.dead) { ex += t.x; en++; } const dir = en ? (ex / en >= a.x ? 1 : -1) : this.tanks.get(a.id)?.face || 1, w = (24 - por * 8) * 1.35; g.d = w / 2 / (tv * asp); const hh = g.d * tv;
     // turn as far as the land allows: a hill between camera and gun straightens the view, then lifts it
     if (!this.gc || this.gc.id !== a.id || (this.gn = (this.gn | 0) + 1) % 20 === 0 || this.modeT === 0) { let best = null; for (const yw of [.44, .30, .16, 0]) { let need = -1; for (let i = 1; i <= 8; i++) { const r = g.d * i / 8, x = a.x - dir * Math.sin(yw) * r, z = Math.cos(yw) * r; need = Math.max(need, (T.groundAt(clamp(x, -60, W + 60), z) + .5 - a.y) / r); } const p = clamp(Math.atan(need) + .02, 3.4 * RAD, 17 * RAD), c = p + (.44 - yw) * .22; if (!best || c < best.c) best = { c, yw, p, id: a.id }; } this.gc = best; }
     g.x = a.x + dir * w * (.20 - por * .07); g.y = a.y + hh * (.44 - por * .20); g.p = this.gc.p - .02; g.yaw = -dir * this.gc.yw;
@@ -162,7 +163,7 @@ export class View {
     const T = this.terrain, W = world.W;
     const f = this.mode === 'battle' && this.opts.focus?.length ? this.opts.focus : world.tanks.filter(t => !t.dead).map(t => t.x); let a = Infinity, b = -Infinity, y0 = Infinity, y1 = -Infinity; for (const x of f) { a = Math.min(a, x); b = Math.max(b, x); const y = T.h(x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } if (a > b) { a = b = W / 2; y0 = y1 = T.h(a); }
     // each machine (about 3.4 m either side, drawn larger when far) stays 8% clear of the screen edge
-    let w = 0; for (let i = 0, sc = 1; i < 4; i++) { w = (b - a + 7.4 * sc) / .83 / 2 / (tv * asp); sc = clamp(32 * w * tv / this.cssH, 1, this.small ? 2.75 : 2.2); } g.d = Math.max(w, (y1 - y0 + 16) / (2 * tv * .46), 52); g.p = (5.6 + por * 2.4) * RAD; g.x = (a + b) / 2; this._y0 = y0; this._y1 = y1; g.y = y0 + (.30 - por * .06) * g.d * tv; g.yaw = 0;
+    let w = 0; for (let i = 0, sc = TANK; i < 1; i++) { w = (b - a + 7.4 * sc) / .83 / 2 / (tv * asp); sc = TANK; } g.d = Math.max(w, (y1 - y0 + 16) / (2 * tv * .46), 52); g.p = (5.6 + por * 2.4) * RAD; g.x = (a + b) / 2; this._y0 = y0; this._y1 = y1; g.y = y0 + (.30 - por * .06) * g.d * tv; g.yaw = 0;
   }
   _place(world, dt) {
     const c = this.cam, g = this.goal, m = this.mode; if (this.snap) { Object.assign(c, g); this.snap = false; c.vx = c.vy = c.vd = c.vp = c.va = c.vf = 0; c.l = Math.log(c.d); return; }

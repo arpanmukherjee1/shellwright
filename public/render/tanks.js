@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { Kit, kitMaterial, kitMesh, kitUniforms } from './kit.js';
 import { U } from './glsl.js';
+import { TANK } from '../sim/world.js';
 
 const PI = Math.PI, P = { paint: 1, c: '#bcbcbc', rough: .55 }, STEEL = { c: '#5c5a58', rough: .45, metal: .85 }, DARK = { c: '#2a2827', rough: .6, metal: .6 }, BRASS = { c: '#b98a45', rough: .32, metal: .95 }, WOOD = { c: '#6b4a30', rough: .85 }, CLOTH = { c: '#7d6b4c', rough: .95 }, RUB = { c: '#1c1b1b', rough: .9 }, GLASS = { c: '#0c1418', rough: .08, metal: .2 }, LAMP = { c: '#ffc070', rough: .3, em: 1.3 };
 
@@ -100,14 +101,14 @@ export class TankView {
     this.root = new THREE.Group(); this.hull = M(g.hull); this.turret = new THREE.Group(); this.tm = M(g.turret); this.barrel = M(g.barrel); this.turret.add(this.tm, this.barrel); this.root.add(this.hull, this.turret); this.turret.position.y = 2.2;
     const c = new THREE.Color(t.color), hsl = {}; c.getHSL(hsl); c.setHSL(hsl.h, Math.min(.82, hsl.s * 1.15), THREE.MathUtils.clamp(hsl.l * .86, .27, .45)); this.u.uTeam.value.copy(c); this.color = new THREE.Color(t.color).getHSL(hsl) && new THREE.Color().setHSL(hsl.h, Math.min(1, hsl.s * 1.25), Math.max(.55, hsl.l));
     let ex = 0, en = 0; for (const o of world.tanks) if (o.team !== t.team) { ex += o.x; en++; } this.face = en ? (ex / en >= t.x ? 1 : -1) : Math.cos(t.aim) >= 0 ? 1 : -1;
-    this.x = t.x; this.y = t.y; this.tilt = t.tilt; this.yaw = Math.cos(t.aim) >= 0 ? 0 : PI; this.el = .5; this.rec = 0; this.kick = 0; this.kv = 0; this.state = [0, 0, 0, 0]; this.dead = false; this.fly = null; this.heat = 0; this.acc = 0; this.scale = 1; this.sink = 0;
+    this.x = t.x; this.y = t.y; this.tilt = t.tilt; this.yaw = Math.cos(t.aim) >= 0 ? 0 : PI; this.el = .5; this.rec = 0; this.kick = 0; this.kv = 0; this.state = [0, 0, 0, 0]; this.dead = false; this.fly = null; this.heat = 0; this.acc = 0; this.scale = TANK; this.sink = 0;
     if (t.dead) this.die(true);
   }
   die(quiet) { this.dead = true; this.heat = quiet ? 0 : 1; if (!quiet) this.fly = { vx: (Math.random() - .5) * 5, vy: 9 + Math.random() * 4, w: (Math.random() - .5) * 7, wx: (Math.random() - .5) * 5, x: 0, y: 2.2, a: 0, b: 0 }; else { this.turret.position.set(-1.2 * this.face, 1.5, .2); this.turret.rotation.z = .35; } this.tm.position.y = 0; }
   fire() { this.rec = 1; this.kv += 1.5; }
   hit(m = 1) { this.kv += (Math.random() < .5 ? -1 : 1) * 1.6 * m; }
   update(t, dt, wind, scale) {
-    this.scale = damp(this.scale, scale, 6, dt); const s = this.scale, dx = t.x - this.x; if (Math.abs(dx) > 12) { this.x = t.x; this.y = t.y; } else { this.x = damp(this.x, t.x, 22, dt); this.u.uTread.value += dx * (1 - Math.exp(-22 * dt)) * this.face / s; }
+    const s = this.scale, dx = t.x - this.x; if (Math.abs(dx) > 12) { this.x = t.x; this.y = t.y; } else { this.x = damp(this.x, t.x, 22, dt); this.u.uTread.value += dx * (1 - Math.exp(-22 * dt)) * this.face / s; }
     this.y = Math.abs(t.y - this.y) > 14 ? t.y : damp(this.y, t.y, t.y < this.y ? 16 : 24, dt); let dt2 = t.tilt - this.tilt; this.tilt += dt2 * (1 - Math.exp(-9 * dt));
     this.kv += (-this.kick * 90 - this.kv * 9) * dt; this.kick += this.kv * dt; this.rec = damp(this.rec, 0, 5, dt); if (this.rec < .002) this.rec = 0;
     const r = this.root; r.position.set(this.x, this.y - .05 * s, 0); r.scale.setScalar(s); r.rotation.z = this.tilt;

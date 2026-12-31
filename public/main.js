@@ -5,7 +5,7 @@ import { AudioEngine } from './audio/audio.js';
 import { Match, deal, toLoadout, allShells } from './sim/match.js';
 import { MISSIONS, GUNNERS, CORVANE, BIOMES, TWISTS, PERKS } from './sim/content.js';
 import { WEAPONS, BY_ID } from './sim/weapons.js';
-import { World, STEP } from './sim/world.js';
+import { World, STEP, PIVOT } from './sim/world.js';
 
 const $ = id => document.getElementById(id), KEY = 'shellwright.v1';
 const PLAYER = { name: 'Wren', style: 'wren', color: '#d98a3d' };
@@ -143,7 +143,7 @@ function fire() {
 
 // ---------- pointer and keys ----------
 const pts = new Map(); let pinch = 0;
-function aimAt(e) { const p = human(); if (!p || paused || game.pass || screen !== 'battle' || game.scene) return; const t = match.tank(p.id), s = view.toScreen(t.x, t.y + 2.2), dx = e.clientX - s.x, dy = s.y - e.clientY, d = Math.hypot(dx, dy); if (d < 14) return; let a = Math.atan2(dy, dx); if (a < 0) a = a < -Math.PI / 2 ? Math.PI : 0; t.aim = a; t.power = clamp((d - 14) / (Math.min(innerWidth * .62, innerHeight * .72)) * 100, 5, 100); guideDirty = true; }
+function aimAt(e) { const p = human(); if (!p || paused || game.pass || screen !== 'battle' || game.scene) return; const t = match.tank(p.id), s = view.toScreen(t.x, t.y + PIVOT), dx = e.clientX - s.x, dy = s.y - e.clientY, d = Math.hypot(dx, dy); if (d < 14) return; let a = Math.atan2(dy, dx); if (a < 0) a = a < -Math.PI / 2 ? Math.PI : 0; t.aim = a; t.power = clamp((d - 14) / (Math.min(innerWidth * .62, innerHeight * .72)) * 100, 5, 100); guideDirty = true; }
 // Touch: drag anywhere. Up lifts the arc, sideways toward the enemy throws it further. Slow moves are fine, fast moves are coarse.
 function dragBy(e, old) {
   const p = human(); if (!p || paused || game.pass || screen !== 'battle' || game.scene) return; const t = match.tank(p.id), d = side(t), dx = (e.clientX - old[0]) * d, dy = old[1] - e.clientY;

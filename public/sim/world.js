@@ -1,7 +1,7 @@
 // Deterministic battlefield. No DOM, no wall clock, no Math.random. Clonable, so the AI can try shots in it.
 import { BY_ID } from './weapons.js';
-export const G = 20, STEP = 1 / 60, VMAX = 78, MUZZLE = 3.2, PIVOT = 2.2, FUEL = 14, FLOOR = 1.5;
-const TANK_R = 2.3, MID = 1.4;
+export const G = 20, STEP = 1 / 60, VMAX = 78, TANK = 1.6, MUZZLE = 3.2 * TANK, PIVOT = 2.2 * TANK, FUEL = 14, FLOOR = 1.5;
+const TANK_R = 2.3 * TANK, MID = 1.4 * TANK;
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
 export function rngNext(o) { // mulberry32 on o.rng
